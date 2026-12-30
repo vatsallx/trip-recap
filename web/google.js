@@ -60,7 +60,8 @@ export async function signIn(clientId) {
       },
       error_callback: (e) => reject(new Error(e.type === 'popup_closed' ? 'The Google window was closed before access was given.' : e.message || e.type)),
     });
-    client.requestAccessToken();
+    // Always show the account chooser: the browser's default Google account is often a work one, not the one with the receipts.
+    client.requestAccessToken({ prompt: 'select_account' });
   });
 }
 
