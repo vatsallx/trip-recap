@@ -31,7 +31,7 @@ The Subscriptions tab on the list page groups bills that come every month (a Goo
 - Mail is read in parallel, at most 12 requests at once and about 40 a second, inside Gmail's per-minute limit.
 - A mail never changes once delivered, so each one is read once and remembered in this browser (IndexedDB). A search over days that are already over is remembered too.
 - A return visit opens on the lists from last time, and a finished trip opens without asking Google anything.
-- The newest trips and the newest month are read before they are clicked.
+- Reading follows how the list is used. The newest trip is read first, then the rest one at a time from the top. A row under the pointer, a finger or the keyboard focus moves to the front, and a click goes ahead of everything.
 - Disconnect wipes everything remembered.
 
 ## Not missing a payment

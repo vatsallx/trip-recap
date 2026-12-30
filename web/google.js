@@ -82,8 +82,9 @@ const throttle = { onWait: null };
 export const onWait = (fn) => { throttle.onWait = fn; };
 let flying = 0;
 const waiting = []; // requests queued for a lane
-// `urgent` may be a function, asked when a lane frees up: reading done in advance becomes urgent the moment the user clicks on it.
-const isUrgent = (u) => (typeof u === 'function' ? u() : u);
+// Every request has a place in line: 0 is what the user clicked, higher numbers wait behind lower ones.
+// The place may be a function, asked each time a lane frees up, so reading done in advance moves up the moment the user points at it.
+const placeOf = (u) => (typeof u === 'function' ? u() : u === true ? 0 : u === false ? 3 : u);
 async function turn(urgent) {
   if (flying >= LANES) await new Promise((resume) => waiting.push({ resume, urgent }));
   else flying++;
@@ -93,8 +94,10 @@ async function turn(urgent) {
 }
 const land = () => {
   if (!waiting.length) { flying--; return; }
-  const i = waiting.findIndex((w) => isUrgent(w.urgent)); // what the user is waiting on goes first
-  waiting.splice(Math.max(i, 0), 1)[0].resume();
+  let best = 0;
+  let bestPlace = Infinity;
+  for (const [i, w] of waiting.entries()) { const p = placeOf(w.urgent); if (p < bestPlace) { best = i; bestPlace = p; } }
+  waiting.splice(best, 1)[0].resume(); // lowest place first; first come first served within a place
 };
 const tooFast = (status, detail) => status === 429 || (status === 403 && /quota|rate ?limit/i.test(`${detail.error?.status} ${detail.error?.message} ${JSON.stringify(detail.error?.errors ?? '')}`));
 
@@ -234,8 +237,8 @@ export async function recall(ids, { attachmentIds = new Map(), cache, store } = 
   return new Map(ids.map((id) => [id, cache?.get(id) ?? kept.get(`m:${id}`)?.mail]));
 }
 
-/** background: true marks reading done ahead of time, which waits behind anything the user asked for. A { urgent } object can change its mind later. */
-const urgency = (background) => (background && typeof background === 'object' ? () => background.urgent : !background);
+/** background: true marks reading done ahead of time, which waits behind anything the user asked for. A { rank } object gives its place in line and can change it later. */
+const urgency = (background) => (background && typeof background === 'object' ? () => background.rank : !background);
 export async function fetchMails(token, query, { attachmentIds = new Map(), onProgress, cache, store, settled = false, background = false } = {}) {
   const urgent = urgency(background);
   const ids = await listIds(token, query, { store, settled, urgent });

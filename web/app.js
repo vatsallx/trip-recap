@@ -42,9 +42,10 @@ const dateRange = (fromIso, toIso) => {
 };
 const when = (iso, timeKnown = true) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1].slice(0, 3)}${timeKnown ? `, ${hm(iso)}` : ''}`;
 
+const SCAN = 3; // place in line of the scans that find day trips and monthly bills (see the list of places further down)
 const CLIENT_KEY = 'tripRecap.googleClientId';
 const savedClientId = () => localStorage.getItem(CLIENT_KEY) || GOOGLE_CLIENT_ID;
-const session = { token: null, attachmentIds: new Map(), cache: new Map(), baseMails: [], rideMails: [], trips: [], days: null, home: null, rideDays: new Set(), billMails: [], months: null, live: false, expires: 0, gen: 0 };
+const session = { token: null, attachmentIds: new Map(), cache: new Map(), baseMails: [], rideMails: [], trips: [], days: null, home: null, rideDays: new Set(), billMails: [], months: null, live: false, expires: 0, gen: 0, scanRank: { rides: { rank: SCAN }, bills: { rank: SCAN } }, store: store.handle() };
 let section = 'trips'; // 'trips' | 'bills' on the list page
 let month = null; // the month of bills that is open
 let screen = 'welcome';
@@ -188,6 +189,7 @@ async function ensureToken(force = false) {
   // Google's window may only open on a click. Reading started by the page itself stops here instead.
   if (!mayAsk) throw new Error('Sign in again to refresh.');
   signing ??= (async () => {
+    await null; // so `signing` is set before this body can finish and clear it
     try {
       // A token set by the local test harness stands in for the Google window.
       session.token = globalThis.__tripRecapTestToken ?? await google.signIn(savedClientId());
@@ -202,38 +204,50 @@ const tok = (force) => ensureToken(force);
 const todayYmd = () => new Date().toISOString().slice(0, 10);
 /** A search whose last day is behind us can never gain a mail, so its answer can be remembered. `to` is the day after the last one. */
 const settled = (to) => to <= addDays(todayYmd(), -1);
-const reading = (extra = {}) => ({ attachmentIds: session.attachmentIds, cache: session.cache, store, ...extra });
-async function calendarFor(fromIso, toIso, done) {
+const reading = (extra = {}) => ({ attachmentIds: session.attachmentIds, cache: session.cache, store: session.store, ...extra });
+async function calendarFor(fromIso, toIso, done, token = tok) {
   const key = `c:${fromIso}|${toIso}`;
-  if (done) { const known = await store.get(key); if (known) return known; }
+  if (done) { const known = await session.store.get(key); if (known) return known; }
   try {
-    const events = await google.fetchCalendar(tok, fromIso, toIso);
-    if (done) store.set(key, events);
+    const events = await google.fetchCalendar(token, fromIso, toIso);
+    if (done) session.store.set(key, events);
     return events;
   } catch (e) { console.warn('Calendar not read:', e.message); return []; }
 }
 /** Bank mails in the window that look like a payment but that nothing here reads. Never fails a trip. */
-async function straysFor(from, to, startIso, endIso, background) {
+async function straysFor(from, to, startIso, endIso, background, token = tok) {
   try {
-    const all = await google.fetchStrays(tok, google.strayQuery(from, to), { store, settled: settled(to), background });
+    const all = await google.fetchStrays(token, google.strayQuery(from, to), { store: session.store, settled: settled(to), background });
     return all.filter((x) => ms(x.date) >= ms(startIso) && ms(x.date) <= ms(endIso));
   } catch (e) { console.warn('Unread bank alerts not checked:', e.message); return []; }
 }
 
 // One load per trip, day or month, shared by reading ahead and by the click that opens it.
 const loads = new Map();
-function load(key, work, ahead = false) {
+// Places in line. Lower goes first.
+const NOW = 0; // clicked
+const POINTED = 1; // under the pointer or a finger
+const NEXT = 2; // the one most likely to be opened next
+const LATER = 4; // read ahead, in order
+function load(key, work, rank = NOW) {
   if (!loads.has(key)) {
-    const job = { read: 0, onProgress: null, priority: { urgent: !ahead } };
+    const job = { read: 0, onProgress: null, priority: { rank }, home: rank === POINTED ? LATER : rank };
+    // Only a click may open Google's window. Reading started by a hover or done in advance stops instead.
+    const gen = session.gen;
+    job.tok = (force) => {
+      if (session.gen !== gen) throw new Error('Disconnected.'); // reading still in the air after Disconnect stops at its next request
+      if (job.priority.rank !== NOW && (force || !(session.token && Date.now() < session.expires))) throw new Error('Sign in again to refresh.');
+      return ensureToken(force);
+    };
     job.promise = work(job).catch((e) => { loads.delete(key); throw e; });
-    job.promise.catch(() => {}); // a failed read-ahead is retried on the click
+    job.promise.catch((e) => { if (job.priority.rank !== NOW) console.warn(`Reading ahead stopped (${key}):`, e.message); }); // retried on the click
     loads.set(key, job);
   }
   return loads.get(key);
 }
 /** Shows the reading screen only if the answer is not there within a blink. */
 async function waitFor(job, label) {
-  job.priority.urgent = true; // if it was being read ahead, it now goes to the front
+  job.priority.rank = NOW; // if it was being read ahead, it now goes to the front
   const timer = setTimeout(() => renderWelcome({ progress: `Reading ${label}…` }), 150);
   job.onProgress = () => { if (screen === 'welcome') progressNote(`Reading ${label}. ${job.read} mails so far…`); };
   try { return await job.promise; } finally { clearTimeout(timer); job.onProgress = null; }
@@ -260,24 +274,28 @@ async function connect() {
 /** Finds flights, long cab days and monthly bills. The three searches run side by side; the list shows as soon as flights are in. */
 async function scan() {
   const gen = session.gen;
+  const token = (force) => { if (session.gen !== gen) throw new Error('Disconnected.'); return ensureToken(force); };
   const now = todayYmd();
-  const rides = google.fetchMails(tok, google.ridesQuery(addDays(now, -180), addDays(now, 2)), reading({ background: true })); // the flights go first: they are the list
-  const bills = google.fetchMails(tok, google.billsQuery(addDays(now, -185), addDays(now, 2)), reading({ background: true }));
+  const rides = google.fetchMails(token, google.ridesQuery(addDays(now, -180), addDays(now, 2)), reading({ background: session.scanRank.rides })); // the flights go first: they are the list
+  const bills = google.fetchMails(token, google.billsQuery(addDays(now, -185), addDays(now, 2)), reading({ background: session.scanRank.bills }));
   rides.catch(() => {});
   bills.catch(() => {});
-  const base = await google.fetchMails(tok, google.bookingQuery(addDays(now, -365), addDays(now, 2)), reading());
+  const base = await google.fetchMails(token, google.bookingQuery(addDays(now, -365), addDays(now, 2)), reading());
   if (session.gen !== gen) return;
   session.baseMails = base;
   session.trips = findTrips(parseAll(base).parsed);
   session.live = true;
   if (screen === 'welcome' || screen === 'trips') renderTrips();
+  // The newest trip is the one most likely to be opened, so it is read next, ahead of the scans.
+  const newest = [...session.trips].sort((a, b) => ms(b.start) - ms(a.start))[0];
+  if (newest) load(`trip:${newest.bookingId}`, (job) => loadTrip(newest, job), NEXT);
   try { session.rideMails = await rides; } catch (e) { console.warn('Day trips not found:', e.message); }
   try { session.billMails = await bills; } catch (e) { console.warn('Monthly bills not found:', e.message); }
   if (session.gen !== gen) return;
   derive();
   if (screen === 'trips') renderTrips();
   if (screen === 'picker') renderPicker();
-  store.set('snapshot', { base: base.map((m) => m.id), rides: session.rideMails.map((m) => m.id), bills: session.billMails.map((m) => m.id), at: Date.now() });
+  session.store.set('snapshot', { base: base.map((m) => m.id), rides: session.rideMails.map((m) => m.id), bills: session.billMails.map((m) => m.id), at: Date.now() });
   readAhead();
 }
 /** Day trips, home and months, worked out from the mails in hand. */
@@ -290,7 +308,7 @@ function derive() {
 }
 /** Brings back the lists from the last visit so the page opens with them already there. */
 async function restore() {
-  const snap = await store.get('snapshot');
+  const snap = await session.store.get('snapshot');
   if (!snap) return false;
   const opts = reading();
   const have = await google.recall([...snap.base, ...snap.rides, ...snap.bills], opts);
@@ -303,25 +321,44 @@ async function restore() {
   session.live = true;
   return true;
 }
-/** Reads the newest trips and the newest month before they are asked for, behind anything the user is waiting on. */
-function readAhead() {
+/** What a row on the list opens, as a load that can be started early. */
+const rowLoad = {
+  trip: (id, rank) => { const t = session.trips.find((x) => x.bookingId === id); return t && load(`trip:${id}`, (job) => loadTrip(t, job), rank); },
+  day: (id, rank) => { const d = session.days?.find((x) => x.id === id); return d && load(`day:${d.from}:${d.to}`, (job) => loadDay(d, job), rank); },
+  month: (key, rank) => load(`month:${key}`, (job) => loadMonth(key, job), rank),
+};
+/**
+ * Reads ahead the way the list is used: top to bottom, one at a time, so the likeliest row is ready first
+ * instead of every row being half ready. Stops when the list is re-scanned or the user disconnects.
+ */
+async function readAhead() {
+  const gen = session.gen;
   const rows = [
-    ...session.trips.map((t) => ({ at: t.start, go: () => load(`trip:${t.bookingId}`, (job) => loadTrip(t, job), true) })),
-    ...(session.days ?? []).map((d) => ({ at: `${d.from}T12:00:00+05:30`, go: () => load(`day:${d.from}:${d.to}`, (job) => loadDay(d, job), true) })),
-  ].sort((a, b) => ms(b.at) - ms(a.at)).slice(0, 4);
-  for (const r of rows) r.go();
-  const newest = session.months?.[0];
-  if (newest) load(`month:${newest.month}`, (job) => loadMonth(newest.month, job), true);
+    ...session.trips.map((t) => ({ at: t.start, go: () => rowLoad.trip(t.bookingId, LATER) })),
+    ...(session.days ?? []).map((d) => ({ at: `${d.from}T12:00:00+05:30`, go: () => rowLoad.day(d.id, LATER) })),
+  ].sort((a, b) => ms(b.at) - ms(a.at)).slice(0, SHOWN);
+  const newestMonth = session.months?.[0];
+  if (newestMonth) rows.splice(2, 0, { go: () => rowLoad.month(newestMonth.month, LATER) });
+  for (const r of rows) {
+    if (session.gen !== gen || !session.live) return;
+    await r.go()?.promise.catch(() => {});
+  }
 }
-
-google.onWait((secs) => { if (secs && screen === 'welcome' && document.querySelector('.progress')) progressNote(`Google asked to slow down. Carrying on in ${secs} seconds…`); });
+/** The row under the pointer or a finger goes to the front, and steps back when the pointer leaves. */
+function point(target, on) {
+  const el = target.closest?.('[data-trip], [data-day-id], [data-bills], [data-section="bills"]');
+  if (!el || !session.live) return;
+  if (el.dataset.section) { session.scanRank.bills.rank = on ? POINTED : SCAN; return; }
+  const job = el.dataset.trip ? rowLoad.trip(el.dataset.trip, POINTED) : el.dataset.dayId ? rowLoad.day(el.dataset.dayId, POINTED) : rowLoad.month(el.dataset.bills, POINTED);
+  if (job && job.priority.rank !== NOW) job.priority.rank = on ? Math.min(POINTED, job.home) : job.home;
+}
 
 /** One month of bills, with the bank and card alerts around each so every bill finds its payment. */
 async function loadMonth(key, job) {
   const background = job.priority;
   const bills = parseAll(session.billMails).parsed.filter((p) => p.kind === 'bill' && p.at.slice(0, 7) === key);
   const days = [...new Set(bills.map((b) => b.at.slice(0, 10)))];
-  const alerts = (await Promise.all(days.map((d) => google.fetchMails(tok, google.rangeQuery(addDays(d, -1), addDays(d, 3), google.BANK_SENDERS), reading({ background, settled: settled(addDays(d, 3)) }))))).flat();
+  const alerts = (await Promise.all(days.map((d) => google.fetchMails(job.tok, google.rangeQuery(addDays(d, -1), addDays(d, 3), google.BANK_SENDERS), reading({ background, settled: settled(addDays(d, 3)) }))))).flat();
   const mails = [...new Map([...session.billMails, ...alerts].map((m) => [m.id, m])).values()];
   const built = buildMonth({ parsed: parseAll(mails).parsed, month: key });
   built.label = `${MONTHS[Number(key.slice(5)) - 1]} ${key.slice(0, 4)}`;
@@ -401,10 +438,10 @@ async function loadTrip(t, job) {
   const started = performance.now();
   const opts = reading({ background, settled: settled(to), onProgress: () => { job.read++; job.onProgress?.(); } });
   const [inWindow, atBooking, travel, calendar] = await Promise.all([
-    google.fetchMails(tok, google.rangeQuery(from, to), opts),
-    google.fetchMails(tok, google.rangeQuery(addDays(booked, -1), addDays(booked, 2), google.BANK_SENDERS), opts),
-    google.fetchMails(tok, google.rangeQuery(addDays(booked, -1), to, google.TRAVEL_SENDERS), opts),
-    calendarFor(`${from}T00:00:00+05:30`, `${to}T00:00:00+05:30`, settled(to)),
+    google.fetchMails(job.tok, google.rangeQuery(from, to), opts),
+    google.fetchMails(job.tok, google.rangeQuery(addDays(booked, -1), addDays(booked, 2), google.BANK_SENDERS), opts),
+    google.fetchMails(job.tok, google.rangeQuery(addDays(booked, -1), to, google.TRAVEL_SENDERS), opts),
+    calendarFor(`${from}T00:00:00+05:30`, `${to}T00:00:00+05:30`, settled(to), job.tok),
   ]);
   const mails = [...new Map([...session.baseMails, ...inWindow, ...atBooking, ...travel].map((m) => [m.id, m])).values()];
   const { parsed, skipped, errors } = parseAll(mails);
@@ -414,7 +451,9 @@ async function loadTrip(t, job) {
   built.stats.mailsRead = mails.length;
   built.stats.calendarEvents = calendar.length;
   built.failed = errors;
-  built.strays = await straysFor(from, to, built.window.start, built.window.end, background);
+  // The trip does not wait for this check. Anything it finds joins Review when it arrives.
+  built.strays = [];
+  straysFor(from, to, built.window.start, built.window.end, background, job.tok).then((found) => { built.strays = found; if (trip === built && found.length) refresh(); });
   return built;
 }
 async function openTrip(t) {
@@ -432,8 +471,8 @@ async function loadDay({ from, to }, job) {
   const background = job.priority;
   const end = addDays(to, 3);
   const [mailsIn, calendar] = await Promise.all([
-    google.fetchMails(tok, google.rangeQuery(addDays(from, -1), end), reading({ background, settled: settled(end), onProgress: () => { job.read++; job.onProgress?.(); } })),
-    calendarFor(`${from}T00:00:00+05:30`, `${addDays(to, 2)}T00:00:00+05:30`, settled(end)),
+    google.fetchMails(job.tok, google.rangeQuery(addDays(from, -1), end), reading({ background, settled: settled(end), onProgress: () => { job.read++; job.onProgress?.(); } })),
+    calendarFor(`${from}T00:00:00+05:30`, `${addDays(to, 2)}T00:00:00+05:30`, settled(end), job.tok),
   ]);
   const { parsed, errors } = parseAll(mailsIn);
   const built = buildTrip({ parsed, calendar, range: { from, to }, homeAddress: session.home ?? guessHome(parsed) });
@@ -441,7 +480,9 @@ async function loadDay({ from, to }, job) {
   built.dates = { from, to };
   built.failed = errors;
   // A travel day runs from 4 in the morning to 4 the next morning.
-  built.strays = await straysFor(addDays(from, -1), end, `${from}T04:00:00+05:30`, `${addDays(to, 1)}T04:00:00+05:30`, background);
+  // The trip does not wait for this check. Anything it finds joins Review when it arrives.
+  built.strays = [];
+  straysFor(addDays(from, -1), end, `${from}T04:00:00+05:30`, `${addDays(to, 1)}T04:00:00+05:30`, background, job.tok).then((found) => { built.strays = found; if (trip === built && found.length) refresh(); });
   return built;
 }
 async function openDay({ from, to, name }) {
@@ -754,7 +795,7 @@ document.addEventListener('click', async (e) => {
   if (act === 'other') { showOther = true; return renderExpenses(); }
   if (act === 'earlier') { showAll = true; return renderTrips(); }
   if (act === 'openday' && pick.a) return openDay({ from: pick.a, to: pick.b ?? pick.a });
-  if (act === 'disconnect') { session.gen++; session.live = false; session.expires = 0; loads.clear(); store.clear(); try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } session.trips = []; session.baseMails = []; session.rideMails = []; session.attachmentIds.clear(); session.token = null; session.cache.clear(); session.days = null; session.rideDays = new Set(); session.home = null; session.months = null; session.billMails = []; section = 'trips'; month = null; showAll = false; return renderWelcome(); }
+  if (act === 'disconnect') { session.gen++; session.live = false; session.expires = 0; loads.clear(); store.clear(); session.store = store.handle(); session.cache = new Map(); session.attachmentIds = new Map(); try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } session.trips = []; session.baseMails = []; session.rideMails = []; session.attachmentIds.clear(); session.token = null; session.cache.clear(); session.days = null; session.rideDays = new Set(); session.home = null; session.months = null; session.billMails = []; section = 'trips'; month = null; showAll = false; return renderWelcome(); }
   if (act === 'pack') return (screen === 'month' ? downloadMonth : downloadPack)(t.closest('[data-do]')).catch((err) => alert(err.message));
   const sec = t.closest('[data-section]');
   if (sec) { section = sec.dataset.section; return renderTrips(); }
@@ -784,6 +825,11 @@ document.addEventListener('click', async (e) => {
     try { download(att.dataset.att.split('|')[1], await google.fetchAttachment(tok, ref)); } catch (err) { alert(err.message); }
   }
 });
+// Intent shows before the click: the pointer arrives, a finger lands, or the keyboard focus moves there.
+document.addEventListener('pointerover', (e) => point(e.target, true));
+document.addEventListener('pointerout', (e) => { const row = e.target.closest?.('button'); if (row && !row.contains(e.relatedTarget)) point(row, false); });
+document.addEventListener('focusin', (e) => point(e.target, true));
+document.addEventListener('focusout', (e) => point(e.target, false));
 document.addEventListener('submit', (e) => {
   if (e.target.dataset.form !== 'client') return;
   e.preventDefault();

@@ -36,4 +36,20 @@ export const getMany = (keys) => run('readonly', (s) => {
 }, new Map());
 export const set = (key, value) => run('readwrite', (s) => { s.put(value, key); return {}; });
 export const setMany = (entries) => run('readwrite', (s) => { for (const [k, v] of entries) s.put(v, k); return {}; });
-export const clear = () => run('readwrite', (s) => { s.clear(); return {}; });
+let epoch = 0;
+/** Wipes everything, and cuts off every handle given out before now. */
+export const clear = () => { epoch++; return run('readwrite', (s) => { s.clear(); return {}; }); };
+/**
+ * Access for one signed-in spell. After clear(), a handle from before reads nothing and writes nothing,
+ * so reading that was still in the air when the user disconnected cannot put mail back.
+ */
+export function handle() {
+  const mine = epoch;
+  const live = () => mine === epoch;
+  return {
+    get: async (key) => (live() ? get(key) : undefined),
+    getMany: async (keys) => (live() ? getMany(keys) : new Map()),
+    set: async (key, value) => { if (live()) await set(key, value); },
+    setMany: async (entries) => { if (live()) await setMany(entries); },
+  };
+}

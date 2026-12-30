@@ -64,3 +64,15 @@ test('reader: a bank alert no parser reads is reported, and statements and offer
   const strays = await fetchStrays('t', strayQuery('2026-11-11', '2026-11-15'));
   assert.deepEqual(strays.map((s) => s.subject), ['Alert : Update on your HDFC Bank Debit Card']);
 });
+
+test('reader: what the user points at is read before what was queued in advance', async () => {
+  standIn();
+  const order = [];
+  const many = Array.from({ length: 12 }, (_, i) => `later${i}`);
+  // 12 x 3 receipts queued in advance: 12 are already in the air (4 searches' worth), 24 wait. The clicked read arrives last
+  // and must go ahead of everything still waiting.
+  const later = many.map((name) => fetchMails('t', Q, { background: { rank: 4 } }).then(() => order.push(name)));
+  const clicked = fetchMails('t', Q, { background: { rank: 0 } }).then(() => order.push('clicked'));
+  await Promise.all([...later, clicked]);
+  assert.ok(order.indexOf('clicked') <= 4, `clicked finished at position ${order.indexOf('clicked')} of ${order.length}: ${order}`);
+});
