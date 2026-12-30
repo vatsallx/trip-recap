@@ -177,6 +177,11 @@ td.when .time { margin-left: 7px; font-size: 13px; }
 td.when .time.solo { margin-left: 0; font-size: inherit; }
 .panel > .note { margin-top: 14px; }
 td .detail { margin-left: 10px; font-size: 13px; }
+/* expense rows: a picture for the kind, who was paid, then the route or place */
+.ico { width: 16px; height: 16px; margin-right: 10px; vertical-align: -3px; fill: none; stroke: var(--grey); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+td .who { display: inline-block; min-width: 82px; }
+td .who + .detail { margin-left: 12px; font-size: inherit; color: #6e6e73; }
+tr.off .who + .detail { color: var(--grey); }
 td.status, td.docs { font-size: 13px; }
 td.status.flag { color: var(--blue); }
 td.docs > * + * { margin-left: 10px; }
@@ -185,7 +190,8 @@ tfoot td { position: sticky; bottom: 0; background: #fff; border-bottom: 0; box-
 tfoot .btn { font-weight: 400; }
 label.link input { display: none; }
 @media (max-width: 800px) {
-  td .detail, td.docs .pending { display: none; }
+  td .detail:not(.who + .detail), td.docs .pending { display: none; }
+  td .who { min-width: 0; }
   th + th, td + td { padding-left: 12px; }
 }
 
@@ -207,6 +213,10 @@ label.link input { display: none; }
   /* tick, name, amount and receipt are what a phone has room for */
   th:nth-child(2), td:nth-child(2), th:nth-child(5), td:nth-child(5) { display: none; }
   tr.more td:nth-child(3) { display: table-cell; }
+  /* the picture says cab or meal, so a phone gives the room to the route or the place */
+  td .who { display: inline; }
+  td.known .who, td.what:not(.known) .who + .detail { display: none; }
+  td.known .who + .detail { margin-left: 0; color: inherit; }
   th + th, td + td { padding-left: 10px; }
   th, tfoot td { position: static; }
   .month { width: 100%; max-width: 308px; }

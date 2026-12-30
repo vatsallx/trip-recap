@@ -741,6 +741,18 @@ function docsCell(l) {
   if (l.pending?.length) out.push(`<span class="pending">${pendingLabel(l)}</span>`);
   return out.join('');
 }
+/* One small picture per kind of expense, so the column reads at a glance. */
+const svg = (d) => `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  flight: svg('<path d="M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2z"/>'),
+  ride: svg('<path d="M19 17h2c.6 0 1-.4 1-1v-3c0-.9-.7-1.7-1.5-1.9C18.7 10.6 16 10 16 10s-1.3-1.4-2.2-2.3c-.5-.4-1.1-.7-1.8-.7H5c-.6 0-1.1.4-1.4.9l-1.4 2.9A3.7 3.7 0 0 0 2 12v4c0 .6.4 1 1 1h2"/><circle cx="7" cy="17" r="2"/><path d="M9 17h6"/><circle cx="17" cy="17" r="2"/>'),
+  meal: svg('<path d="M3 2v7c0 1.1.9 2 2 2h4a2 2 0 0 0 2-2V2"/><path d="M7 2v20"/><path d="M21 15V2a5 5 0 0 0-5 5v6c0 1.1.9 2 2 2h3Zm0 0v7"/>'),
+  hotel: svg('<path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/>'),
+  other: svg('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>'),
+};
+/** Who was paid comes first; the route, restaurant or hotel follows in grey. */
+const rest = (l) => (l.source === 'mail' && l.title !== l.vendor ? `${l.title}${l.kind === 'ride' && l.ride.km != null ? `, ${l.ride.km} km` : ''}` : l.detail ?? '');
+const said = (l) => [l.vendor, rest(l)].filter(Boolean).join(', ');
 function renderExpenses() {
   const on = (l) => sel.has(l.id);
   // Bank payments that look unrelated (a card bill, an app store) stay folded into one row until asked for.
@@ -752,7 +764,7 @@ function renderExpenses() {
   $('panel-expenses').innerHTML = `<div class="table-wrap"><table class="${rows.length > 13 ? 'dense' : ''}"><thead><tr><th class="tick"><span class="sr">On the claim</span></th><th>${oneDay ? 'Time' : 'Date'}</th><th>Expense</th><th class="num">Amount</th><th>Status</th><th>Receipt</th></tr></thead>
   <tbody>${rows.map((l) => `<tr class="${on(l) ? '' : 'off'}"><td class="tick"><label class="check"><input type="checkbox" data-tick="${esc(l.id)}" ${on(l) ? 'checked' : ''} aria-label="${esc(name(l))}, ${rupee(amountOf(l))}"><span></span></label></td>
     <td class="when">${oneDay ? '' : when(l.at, false)}${l.timeKnown === false ? '' : `<span class="time${oneDay ? ' solo' : ''}">${hm(l.at)}</span>`}</td>
-    <td class="what" title="${esc(name(l))}">${esc(name(l))}<span class="detail">${esc(l.source === 'mail' ? `${l.vendor}${l.kind === 'ride' && l.ride.km != null ? `, ${l.ride.km} km` : ''}` : l.detail)}</span></td>
+    <td class="what${l.source === 'mail' && l.title !== l.vendor ? ' known' : ''}" title="${esc(said(l))}">${ICON[l.kind] ?? ICON.other}<span class="who">${esc(l.vendor)}</span><span class="detail">${esc(rest(l))}</span></td>
     <td class="num">${rupee(amountOf(l))}</td>
     <td class="status ${flagged(l) ? 'flag' : ''}">${photos.has(l.id) ? 'Photo added' : statusOf(l)}</td>
     <td class="docs">${docsCell(l)}</td></tr>`).join('')}${folded.length ? `<tr class="off more"><td></td><td></td><td colspan="4"><button class="link" type="button" data-do="other">${plural(folded.length, 'other bank payment')} on these days</button></td></tr>` : ''}</tbody>
