@@ -620,7 +620,7 @@ function renderJourney() {
     const cal = (planned.get(g) ?? []).filter((e) => dayKey(e.start) === key);
     d.spend += mine.reduce((t, x) => t + x.amount, 0);
     return mine.map((x) => x.html).join('')
-      + (cal.length ? `<div class="extra cal" title="${esc(cal.map((e) => `${eventName(e.title)}, ${hm(e.start)} to ${hm(e.end)}`).join('\n'))}"><span>On your calendar: ${esc(cal.map((e) => `${eventName(e.title)} ${hm(e.start)}`).join(', '))}</span></div>` : '');
+      + (cal.length ? `<div class="extra cal" title="${esc(`On your calendar, not confirmed by mail:\n${cal.map((e) => `${eventName(e.title)}, ${hm(e.start)} to ${hm(e.end)}`).join('\n')}`)}"><span>Planned: ${esc(cal.map((e) => `${eventName(e.title)} ${hm(e.start)}`).join(', '))}</span></div>` : '');
   };
 
   const days = new Map();
@@ -629,41 +629,50 @@ function renderJourney() {
     if (!days.has(key)) days.set(key, { rows: [], rides: 0, spend: 0 });
     return days.get(key);
   };
-  const stop = (time, placeId, sub = '', more = '') => `<li class="stop"><time>${time}</time><span class="rail"></span><div class="body"><div class="name">${esc(place(placeId).label)}${sub ? ` <span class="sub">${sub}</span>` : ''}</div>${more}</div></li>`;
-  const move = (cls, text, amt = '') => `<li class="${cls}"><time></time><span class="rail"></span><div class="body">${text}</div><span class="amt">${amt}</span></li>`;
+  // Each day is a line of stops. A stop carries the leg that leaves it, so the line can be drawn across or down.
+  const stop = (d, time, placeId, sub = '', more = '') => d.rows.push({ time, name: place(placeId).label, sub, more, leg: null });
+  const leave = (d, g, leg) => {
+    if (!d.rows.length || d.rows[d.rows.length - 1].leg) stop(d, '', g.from);
+    d.rows[d.rows.length - 1].leg = { ...leg, grow: Math.min(4, Math.max(1, Math.sqrt((g.minutes ?? 10) / 10))).toFixed(2) };
+  };
 
   segs.forEach((g, i) => {
     const d = day(g.start);
     const key = dayKey(g.start);
     if (g.type === 'dwell') {
       const overnight = dayKey(g.end) !== key || (place(g.place).type === 'hotel' && g.minutes > 360);
-      d.rows.push(stop(hm(g.start), g.place, overnight ? 'Overnight' : g.minutes ? dur(g.minutes) : '', detail(g, key, d)));
+      stop(d, hm(g.start), g.place, overnight ? 'Overnight' : g.minutes ? dur(g.minutes) : '', detail(g, key, d));
       return;
     }
     const prev = segs[i - 1];
     // Starting a day from where the night was spent: show that place again, with that morning's payments.
-    if (!prev || (prev.type === 'dwell' && dayKey(prev.start) !== key)) d.rows.push(stop(hm(g.start), g.from, '', prev ? detail(prev, key, d) : ''));
+    if (!prev || (prev.type === 'dwell' && dayKey(prev.start) !== key)) stop(d, hm(g.start), g.from, '', prev ? detail(prev, key, d) : '');
     if (g.type === 'ride') {
       const l = line(g.lineId);
       d.rides++;
       if (sel.has(l.id)) d.spend += l.paid;
-      const what = l.ride.km != null ? `${esc(l.vendor)} ${esc(l.ride.product.replace(/^Uber\s+/i, ''))}, ${Math.round(l.ride.km)} km, ${dur(g.minutes)}` : `${esc(l.vendor)}, booked ahead${g.endApprox ? '. Arrival time is when the invoice was mailed' : ''}`;
-      d.rows.push(move('leg', what, sel.has(l.id) ? rupee0(l.paid) : '<span class="sub">not claimed</span>'));
+      const facts = l.ride.km != null ? `${Math.round(l.ride.km)} km, ${dur(g.minutes)}` : `booked ahead${g.endApprox ? ', arrival time is when the invoice was mailed' : ''}`;
+      leave(d, g, { cls: `ride${sel.has(l.id) ? '' : ' off'}`, icon: ICON.ride, label: rupee0(l.paid), more: facts, tip: `${l.vendor}${l.ride.km != null ? ` ${l.ride.product.replace(/^Uber\s+/i, '')}` : ''}, ${facts}${sel.has(l.id) ? '' : '. Not on the claim'}` });
     } else if (g.type === 'flight') {
-      d.rows.push(move('flight', `${esc(g.flight)}, ${dur(g.minutes)}${g.leg.seat ? `, seat ${esc(g.leg.seat)}` : ''}${g.leg.arrivalDisagrees ? '<br>Two mails give different landing times. The newer one is shown.' : ''}`));
+      const note = g.leg.arrivalDisagrees ? 'Two mails give different landing times. The newer one is shown.' : '';
+      leave(d, g, { cls: 'flight', icon: ICON.flight, label: esc(g.flight), more: `${dur(g.minutes)}${g.leg.seat ? `<span class="seat">, seat ${esc(g.leg.seat)}</span>` : ''}`, note, tip: `${g.flight}, ${dur(g.minutes)}${g.leg.seat ? `, seat ${g.leg.seat}` : ''}${note ? `. ${note}` : ''}` });
     } else {
-      d.rows.push(move('gap', g.near ? `The next pickup was nearby, at ${esc(place(g.to).label)}. Nothing in mail for the move.` : `Nothing in mail for this stretch. ${esc(g.question ?? '')}`));
+      const why = g.near ? `The next pickup was nearby, at ${place(g.to).label}. Nothing in mail for the move.` : `Nothing in mail for this stretch. ${g.question ?? ''}`;
+      leave(d, g, { cls: 'gap', icon: '', label: 'Not in mail', more: '', note: why, tip: why });
     }
     const next = segs[i + 1];
-    if (next?.type !== 'dwell') d.rows.push(stop(g.endKnown === false ? '' : hm(g.end), g.to, '', next?.type === 'gap' ? detail(next, key, d) : ''));
+    if (next?.type !== 'dwell') stop(d, g.endKnown === false ? '' : hm(g.end), g.to, '', next?.type === 'gap' ? detail(next, key, d) : '');
   });
 
+  const station = (x) => `<li class="stn${x.leg ? '' : ' end'}" style="--grow:${x.leg?.grow ?? 0}"><time>${x.time}</time><span class="dot"></span>
+    ${x.leg ? `<div class="leg ${x.leg.cls}" title="${esc(x.leg.tip)}"><span class="tag">${x.leg.icon}<b>${x.leg.label}</b>${x.leg.more ? `<span class="more">${x.leg.more}</span>` : ''}</span></div>` : ''}
+    <div class="body"><div class="name" title="${esc(x.name)}">${esc(x.name)}</div>${x.sub ? `<div class="stay">${x.sub}</div>` : ''}${x.more}${x.leg?.note ? `<div class="why">${esc(x.leg.note)}</div>` : ''}</div></li>`;
   const list = [...days.entries()].sort();
   dayIx = Math.min(dayIx, list.length - 1);
   const pager = (step, label, off) => (list.length > 1 ? `<button class="pager" type="button" data-day="${step}" aria-label="${label}" ${off ? 'disabled' : ''}>${step < 0 ? '‹' : '›'}</button>` : '');
-  $('panel-journey').innerHTML = `<div class="days" style="--n:${list.length}">${list.map(([key, d], i) => {
+  $('panel-journey').innerHTML = `<div class="days">${list.map(([key, d], i) => {
     const dp = dateParts(key);
-    return `<article class="day${i === dayIx ? ' on' : ''}"><div class="day-head">${pager(-1, 'Previous day', i === 0)}<h3>${dp.wd} ${dp.d} ${dp.m}</h3>${pager(1, 'Next day', i === list.length - 1)}<p>${plural(d.rides, 'ride')}, ${rupee0(d.spend)}</p></div><ol class="tl">${d.rows.join('')}</ol></article>`;
+    return `<article class="day${i === dayIx ? ' on' : ''}"><div class="day-head">${pager(-1, 'Previous day', i === 0)}<h3>${dp.wd} ${dp.d} ${dp.m}</h3>${pager(1, 'Next day', i === list.length - 1)}<p>${plural(d.rides, 'ride')}, ${rupee0(d.spend)}</p></div><ol class="route">${d.rows.map(station).join('')}</ol></article>`;
   }).join('')}</div>`;
 }
 
