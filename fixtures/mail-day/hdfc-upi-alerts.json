@@ -1,0 +1,42 @@
+[
+ {
+  "id": "daytestbank000001",
+  "threadId": "daytestbank000001",
+  "from": "alerts@hdfcbank.bank.in",
+  "fromName": "HDFC Bank InstaAlerts",
+  "subject": "❗  You have done a UPI txn. Check details!",
+  "date": "2026-11-12T04:52:30Z",
+  "attachments": [],
+  "body": " HDFC BANK\n\n| |\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n| Dear Customer, Greetings from HDFC Bank! Rs.1643.00 is debited from your account ending 6730 towards VPA ramesh.k@ybl (RAMESH KUMAR) on 12-11-26. UPI transaction reference no.: 631100000001."
+ },
+ {
+  "id": "daytestbank000002",
+  "threadId": "daytestbank000001",
+  "from": "alerts@hdfcbank.bank.in",
+  "fromName": "HDFC Bank InstaAlerts",
+  "subject": "❗  You have done a UPI txn. Check details!",
+  "date": "2026-11-12T05:10:00Z",
+  "attachments": [],
+  "body": " HDFC BANK\n\n| |\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n| Dear Customer, Greetings from HDFC Bank! Rs.320.00 is debited from your account ending 6730 towards VPA fuelzone@icici (Fuel Zone Cafe) on 12-11-26. UPI transaction reference no.: 631100000002."
+ },
+ {
+  "id": "daytestbank000003",
+  "threadId": "daytestbank000001",
+  "from": "alerts@hdfcbank.bank.in",
+  "fromName": "HDFC Bank InstaAlerts",
+  "subject": "❗  You have done a UPI txn. Check details!",
+  "date": "2026-11-12T08:15:00Z",
+  "attachments": [],
+  "body": " HDFC BANK\n\n| |\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n| Dear Customer, Greetings from HDFC Bank! Rs.899.00 is debited from your account ending 6730 towards VPA amazon@apl (Amazon Pay) on 12-11-26. UPI transaction reference no.: 631100000003."
+ },
+ {
+  "id": "daytestbank000004",
+  "threadId": "daytestbank000001",
+  "from": "alerts@hdfcbank.bank.in",
+  "fromName": "HDFC Bank InstaAlerts",
+  "subject": "❗  You have done a UPI txn. Check details!",
+  "date": "2026-11-12T13:39:00Z",
+  "attachments": [],
+  "body": " HDFC BANK\n\n| |\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n| Dear Customer, Greetings from HDFC Bank! Rs.1719.00 is debited from your account ending 6730 towards VPA sunil.d@axl (SUNIL DAHIYA) on 12-11-26. UPI transaction reference no.: 631100000004."
+ }
+]

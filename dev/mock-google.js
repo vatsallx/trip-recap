@@ -1,0 +1,67 @@
+// Local test harness: stands in for Google sign-in, Gmail and Calendar using the saved sample mails.
+// Load it in the page with `await import('/dev/mock-google.js')`, then click Connect Google.
+const { mails, calendar } = await (await fetch('/dev/fixture.json')).json();
+const b64url = (text) => {
+  const bytes = new TextEncoder().encode(text);
+  let bin = '';
+  for (const b of bytes) bin += String.fromCharCode(b);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+};
+const istDay = (iso) => new Date(new Date(iso).getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
+function search(q) {
+  const froms = [...q.matchAll(/from:(\S+?)[\s}]/g)].map((m) => m[1].toLowerCase());
+  const subjects = [...q.matchAll(/subject:"([^"]+)"/g)].map((m) => m[1].toLowerCase());
+  const after = q.match(/after:(\S+)/)?.[1].replaceAll('/', '-');
+  const before = q.match(/before:(\S+)/)?.[1].replaceAll('/', '-');
+  return mails.filter((m) => {
+    const d = istDay(m.date);
+    return (!froms.length || froms.includes(m.from.toLowerCase()))
+      && (!subjects.length || subjects.some((s) => m.subject.toLowerCase().includes(s)))
+      && (!after || d >= after) && (!before || d < before);
+  });
+}
+const json = (data) => new Response(JSON.stringify(data), { status: 200, headers: { 'Content-Type': 'application/json' } });
+const real = window.fetch.bind(window);
+const log = (window.__mockLog = { lists: [], gets: 0, attachments: 0 });
+window.fetch = async (input, init) => {
+  const url = new URL(typeof input === 'string' ? input : input.url, location.href);
+  if (url.hostname === 'gmail.googleapis.com') {
+    await new Promise((r) => setTimeout(r, 15));
+    // window.__mockLimit = n turns the next n mail requests away the way Google does when read too fast.
+    if (window.__mockLimit > 0) {
+      window.__mockLimit--;
+      log.limited = (log.limited ?? 0) + 1;
+      return new Response(JSON.stringify({ error: { code: 403, status: 'RESOURCE_EXHAUSTED', message: "Quota exceeded for quota metric 'Total Query Cost' and limit 'Units per minute per user' of service 'gmail.googleapis.com' for consumer 'project_number:0'.", errors: [{ reason: 'rateLimitExceeded' }] } }), { status: 403, headers: { 'Content-Type': 'application/json' } });
+    }
+    const tail = url.pathname.split('/users/me/')[1];
+    if (tail === 'messages') {
+      const hits = search(`${url.searchParams.get('q')} `);
+      log.lists.push({ q: url.searchParams.get('q'), hits: hits.length });
+      return json({ messages: hits.map((m) => ({ id: m.id, threadId: m.threadId })) });
+    }
+    const att = tail.match(/^messages\/([^/]+)\/attachments\//);
+    if (att) { log.attachments++; return json({ data: b64url('%PDF-1.4 stand-in file') }); }
+    const m = mails.find((x) => x.id === tail.split('/')[1]);
+    log.gets++;
+    return json({
+      id: m.id, threadId: m.threadId, internalDate: String(new Date(m.date).getTime()),
+      payload: {
+        mimeType: 'multipart/mixed',
+        headers: [{ name: 'From', value: `"${m.fromName ?? ''}" <${m.from}>` }, { name: 'Subject', value: m.subject }],
+        parts: [
+          // Bank alerts arrive as HTML only, one table cell with <br> between sentences, exactly as HDFC sends them.
+          /hdfcbank/.test(m.from) && /UPI txn/.test(m.subject)
+            ? { mimeType: 'text/html', filename: '', body: { data: b64url(`<html><body><table><tbody><tr><td><table><tbody><tr><td class="td esd-text">Dear Customer,<br><br>Greetings from HDFC Bank!<br><br>${m.body.replace(/^[\s\S]*?(Rs\.)/, '$1').replace(/\|/g, '').trim().replace(/\. ?UPI transaction/, '.<br><br>UPI transaction')}<br><br>If you did not authorize this transaction, please report it immediately.<br><br>Warm regards,<br>HDFC Bank</td></tr></tbody></table></td></tr></tbody></table></body></html>`) } }
+            : { mimeType: 'text/plain', filename: '', body: { data: b64url(m.body) } },
+          ...(m.attachments ?? []).map((name, i) => ({ mimeType: 'application/pdf', filename: name, body: { attachmentId: `att-${m.id}-${i}` } })),
+        ],
+      },
+    });
+  }
+  if (url.hostname === 'www.googleapis.com' && url.pathname.includes('/calendar/')) {
+    return json({ items: calendar.map((e) => ({ summary: e.title, status: 'confirmed', start: { dateTime: e.start }, end: { dateTime: e.end }, location: e.location, hangoutLink: e.mode === 'video' ? 'https://meet.example' : undefined })) });
+  }
+  return real(input, init);
+};
+window.__tripRecapTestToken = 'local-test-token';
+export const ready = { mails: mails.length, calendar: calendar.length, calendarKeys: Object.keys(calendar[0] ?? {}) };

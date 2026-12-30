@@ -1,0 +1,11 @@
+# Private: real mail, real trips, and the tests that pin them. Never commit.
+fixtures/mail/
+fixtures/mail-oct/
+fixtures/*.json
+docs/
+test/score.test.js
+test/october.test.js
+# Built
+_site/
+node_modules/
+.DS_Store

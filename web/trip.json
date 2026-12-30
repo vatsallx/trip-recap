@@ -1,0 +1,389 @@
+{
+ "name": "Sonipat",
+ "homeCity": "Delhi NCR",
+ "dayTrip": true,
+ "destinationCity": "Sonipat",
+ "window": {
+  "start": "2026-11-12T04:00:00+05:30",
+  "end": "2026-11-13T04:00:00+05:30"
+ },
+ "legs": [],
+ "hotel": null,
+ "places": [
+  {
+   "id": "home",
+   "type": "home",
+   "label": "Home",
+   "address": "Tower 4, Palm Court, Sector 43, Gurugram, Haryana 122009, India",
+   "city": "Delhi NCR"
+  },
+  {
+   "id": "p-131029-ashoka-university",
+   "type": "stop",
+   "label": "Ashoka University, Sonipat",
+   "address": "Ashoka University, Plot 2, Rajiv Gandhi Education City, Sonipat, Haryana 131029, India",
+   "city": null
+  }
+ ],
+ "segments": [
+  {
+   "type": "ride",
+   "from": "home",
+   "to": "p-131029-ashoka-university",
+   "start": "2026-11-12T08:38:00+05:30",
+   "end": "2026-11-12T10:21:00+05:30",
+   "minutes": 103,
+   "lineId": "ride-daytest0000000001",
+   "pickupNote": null,
+   "endKnown": true,
+   "endApprox": false
+  },
+  {
+   "type": "dwell",
+   "place": "p-131029-ashoka-university",
+   "start": "2026-11-12T10:21:00+05:30",
+   "end": "2026-11-12T17:09:00+05:30",
+   "minutes": 408
+  },
+  {
+   "type": "ride",
+   "from": "p-131029-ashoka-university",
+   "to": "home",
+   "start": "2026-11-12T17:09:00+05:30",
+   "end": "2026-11-12T19:08:00+05:30",
+   "minutes": 119,
+   "lineId": "ride-daytest0000000002",
+   "pickupNote": null,
+   "endKnown": true,
+   "endApprox": false
+  }
+ ],
+ "events": [],
+ "lines": [
+  {
+   "id": "ride-daytest0000000001",
+   "kind": "ride",
+   "vendor": "Uber",
+   "at": "2026-11-12T08:31:00+05:30",
+   "title": "Home to Ashoka University, Sonipat",
+   "detail": "Go Priority, 78.4 km, 103 min",
+   "paid": 1642.18,
+   "invoice": null,
+   "payment": {
+    "methods": [
+     "Cash"
+    ],
+    "cash": true,
+    "failedAttempt": false,
+    "attempts": [
+     {
+      "method": "Cash",
+      "amount": 1642.18,
+      "at": "2026-11-12T10:21:00+05:30",
+      "status": "Paid"
+     }
+    ],
+    "at": "2026-11-12T10:21:00+05:30"
+   },
+   "documents": [
+    {
+     "messageId": "daytest0000000001",
+     "type": "receipt",
+     "source": "email-body",
+     "name": "Uber receipt 2026-11-12 08:31",
+     "isTaxInvoice": false
+    }
+   ],
+   "pending": [],
+   "notes": [],
+   "messageId": "daytest0000000001",
+   "gmailUrl": "https://mail.google.com/mail/u/0/#all/daytest0000000001",
+   "ride": {
+    "kind": "ride",
+    "vendor": "Uber",
+    "messageId": "daytest0000000001",
+    "threadId": "daytest0000000001",
+    "at": "2026-11-12T08:31:00+05:30",
+    "paid": 1642.18,
+    "invoice": null,
+    "gstIncluded": null,
+    "layout": "suggested-fare",
+    "fare": [
+     {
+      "label": "Booking Fee",
+      "amount": 9.99
+     },
+     {
+      "label": "Booking Fee",
+      "amount": 58
+     },
+     {
+      "label": "Suggested fare",
+      "amount": 1474.19
+     },
+     {
+      "label": "Toll",
+      "amount": 100
+     }
+    ],
+    "payment": {
+     "methods": [
+      "Cash"
+     ],
+     "cash": true,
+     "failedAttempt": false,
+     "attempts": [
+      {
+       "method": "Cash",
+       "amount": 1642.18,
+       "at": "2026-11-12T10:21:00+05:30",
+       "status": "Paid"
+      }
+     ],
+     "at": "2026-11-12T10:21:00+05:30"
+    },
+    "product": "Go Priority",
+    "km": 78.4,
+    "minutes": 103,
+    "plate": "HR26XX0000",
+    "driver": "RAJ",
+    "pickup": {
+     "at": "2026-11-12T08:38:00+05:30",
+     "address": "Tower 4, Palm Court, Sector 43, Gurugram, Haryana 122009, India"
+    },
+    "drop": {
+     "at": "2026-11-12T10:21:00+05:30",
+     "address": "Ashoka University, Plot 2, Rajiv Gandhi Education City, Sonipat, Haryana 131029, India"
+    },
+    "documents": [
+     {
+      "type": "receipt",
+      "source": "email-body",
+      "name": "Uber receipt 2026-11-12 08:31",
+      "isTaxInvoice": false
+     }
+    ],
+    "notes": [],
+    "alsoMailedAs": []
+   },
+   "source": "mail",
+   "bank": {
+    "amount": 1643,
+    "at": "2026-11-12T10:22:30+05:30",
+    "via": "upi",
+    "to": "RAMESH KUMAR",
+    "debitId": "d-0"
+   },
+   "state": "cash-via-upi",
+   "also": []
+  },
+  {
+   "id": "ride-daytest0000000002",
+   "kind": "ride",
+   "vendor": "Uber",
+   "at": "2026-11-12T17:02:00+05:30",
+   "title": "Ashoka University, Sonipat to Home",
+   "detail": "Go Priority, 79.1 km, 119 min",
+   "paid": 1718.9,
+   "invoice": null,
+   "payment": {
+    "methods": [
+     "Cash"
+    ],
+    "cash": true,
+    "failedAttempt": false,
+    "attempts": [
+     {
+      "method": "Cash",
+      "amount": 1718.9,
+      "at": "2026-11-12T19:08:00+05:30",
+      "status": "Paid"
+     }
+    ],
+    "at": "2026-11-12T19:08:00+05:30"
+   },
+   "documents": [
+    {
+     "messageId": "daytest0000000002",
+     "type": "receipt",
+     "source": "email-body",
+     "name": "Uber receipt 2026-11-12 17:02",
+     "isTaxInvoice": false
+    }
+   ],
+   "pending": [],
+   "notes": [],
+   "messageId": "daytest0000000002",
+   "gmailUrl": "https://mail.google.com/mail/u/0/#all/daytest0000000002",
+   "ride": {
+    "kind": "ride",
+    "vendor": "Uber",
+    "messageId": "daytest0000000002",
+    "threadId": "daytest0000000002",
+    "at": "2026-11-12T17:02:00+05:30",
+    "paid": 1718.9,
+    "invoice": null,
+    "gstIncluded": null,
+    "layout": "suggested-fare",
+    "fare": [
+     {
+      "label": "Booking Fee",
+      "amount": 9.99
+     },
+     {
+      "label": "Booking Fee",
+      "amount": 58
+     },
+     {
+      "label": "Suggested fare",
+      "amount": 1550.91
+     },
+     {
+      "label": "Toll",
+      "amount": 100
+     }
+    ],
+    "payment": {
+     "methods": [
+      "Cash"
+     ],
+     "cash": true,
+     "failedAttempt": false,
+     "attempts": [
+      {
+       "method": "Cash",
+       "amount": 1718.9,
+       "at": "2026-11-12T19:08:00+05:30",
+       "status": "Paid"
+      }
+     ],
+     "at": "2026-11-12T19:08:00+05:30"
+    },
+    "product": "Go Priority",
+    "km": 79.1,
+    "minutes": 119,
+    "plate": "HR26XX0000",
+    "driver": "RAJ",
+    "pickup": {
+     "at": "2026-11-12T17:09:00+05:30",
+     "address": "Ashoka University, Plot 2, Rajiv Gandhi Education City, Sonipat, Haryana 131029, India"
+    },
+    "drop": {
+     "at": "2026-11-12T19:08:00+05:30",
+     "address": "Tower 4, Palm Court, Sector 43, Gurugram, Haryana 122009, India"
+    },
+    "documents": [
+     {
+      "type": "receipt",
+      "source": "email-body",
+      "name": "Uber receipt 2026-11-12 17:02",
+      "isTaxInvoice": false
+     }
+    ],
+    "notes": [],
+    "alsoMailedAs": []
+   },
+   "source": "mail",
+   "bank": {
+    "amount": 1719,
+    "at": "2026-11-12T19:09:00+05:30",
+    "via": "upi",
+    "to": "SUNIL DAHIYA",
+    "debitId": "d-3"
+   },
+   "state": "cash-via-upi",
+   "also": []
+  }
+ ],
+ "flags": [],
+ "hints": [],
+ "unexplained": [
+  {
+   "id": "d-1",
+   "kind": "debit",
+   "channel": "upi",
+   "messageId": "daytestbank000002",
+   "amount": 320,
+   "instrument": "account 6730",
+   "vpa": "fuelzone@icici",
+   "merchant": "Fuel Zone Cafe",
+   "at": "2026-11-12T10:40:00+05:30",
+   "bodyDate": "2026-11-12",
+   "reference": "631100000002",
+   "lineId": null,
+   "place": "p-131029-ashoka-university",
+   "online": false,
+   "likely": true
+  },
+  {
+   "id": "d-4",
+   "kind": "debit",
+   "channel": "card",
+   "messageId": "daytestkotak0001",
+   "amount": 1540.5,
+   "instrument": "Kotak Credit Card",
+   "cardLast4": "0000",
+   "merchant": "THIRD WAVE COFFEE",
+   "at": "2026-11-12T13:10:00+05:30",
+   "lineId": null,
+   "place": "p-131029-ashoka-university",
+   "online": false,
+   "likely": true
+  },
+  {
+   "id": "d-2",
+   "kind": "debit",
+   "channel": "upi",
+   "messageId": "daytestbank000003",
+   "amount": 899,
+   "instrument": "account 6730",
+   "vpa": "amazon@apl",
+   "merchant": "Amazon Pay",
+   "at": "2026-11-12T13:45:00+05:30",
+   "bodyDate": "2026-11-12",
+   "reference": "631100000003",
+   "lineId": null,
+   "place": "p-131029-ashoka-university",
+   "online": true,
+   "likely": false
+  },
+  {
+   "id": "d-5",
+   "kind": "debit",
+   "channel": "upi",
+   "messageId": "daytestkotak0002",
+   "amount": 180,
+   "instrument": "account 0000",
+   "vpa": null,
+   "merchant": "CAMPUS STATIONERS",
+   "at": "2026-11-12T14:32:00+05:30",
+   "bodyDate": "2026-11-12",
+   "reference": "631100000099",
+   "lineId": null,
+   "place": "p-131029-ashoka-university",
+   "online": false,
+   "likely": true
+  }
+ ],
+ "stats": {
+  "total": 3361.08,
+  "lines": 2,
+  "linesInMail": 2,
+  "paidInMail": 3361.08,
+  "claimedTotal": null,
+  "claimedInMail": null,
+  "rides": 2,
+  "rideKm": 157.5,
+  "rideMinutes": 222,
+  "flights": 0,
+  "nights": 0,
+  "gaps": 0,
+  "unexplained": 4,
+  "threadsWithSeveralReceipts": 0,
+  "mailsRead": 9
+ },
+ "dates": {
+  "from": "2026-11-12",
+  "to": "2026-11-12"
+ }
+}

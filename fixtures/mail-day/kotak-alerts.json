@@ -1,0 +1,22 @@
+[
+ {
+  "threadId": "daytestkotak",
+  "fromName": "Kotak Bank",
+  "attachments": [],
+  "id": "daytestkotak0001",
+  "from": "creditcardalerts@kotak.bank.in",
+  "subject": "Transaction successful on your Kotak Credit Card x0000",
+  "date": "2026-11-12T07:41:10Z",
+  "body": "| Transaction Successful. |\n| INR 1,540.50 spent at THIRD WAVE COFFEE on 12/11/26 at 01:10:42 PM using your Kotak Credit Card x0000. Your available credit limit is INR 10,000.00. |\n| Not you? Click here to block your card immediately or call 18004100* |"
+ },
+ {
+  "threadId": "daytestkotak",
+  "fromName": "Kotak Bank",
+  "attachments": [],
+  "id": "daytestkotak0002",
+  "from": "bankalerts@kotak.bank.in",
+  "subject": "Alert: UPI debit transaction successful. Check your transaction details",
+  "date": "2026-11-12T09:02:00Z",
+  "body": "Transaction Alert\nDear Customer,\nRs.180.00 has been successfully debited from your Kotak Bank Account ending 0000 on\n12-11-26 to CAMPUS STATIONERS under UPI Reference Number (RRN) 631100000099.\nNeed assistance?"
+ }
+]

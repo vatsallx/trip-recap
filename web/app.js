@@ -1,0 +1,576 @@
+import { makeZip, download } from './zip.js';
+import { parseAll } from './src/parsers/index.js';
+import { buildTrip, findTrips, findDays, guessHome, travelDay } from './src/trip.js';
+import { addDays } from './src/util.js';
+import * as google from './google.js';
+import { GOOGLE_CLIENT_ID } from './config.js';
+
+const $ = (id) => document.getElementById(id);
+const app = $('app');
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const ms = (iso) => new Date(iso).getTime();
+const hm = (iso) => iso.slice(11, 16);
+const rupee = (n, dp = 2) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
+const rupee0 = (n) => rupee(Math.round(n), 0);
+const dur = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60 ? `${min % 60} min` : ''}`.trim() : `${min} min`);
+const plural = (n, word) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const dateParts = (ymd) => {
+  const d = new Date(`${ymd}T12:00:00Z`);
+  return { wd: WEEKDAYS[d.getUTCDay()], d: d.getUTCDate(), m: MONTHS[d.getUTCMonth()], y: d.getUTCFullYear() };
+};
+const dateRange = (fromIso, toIso) => {
+  const a = dateParts(fromIso.slice(0, 10));
+  const b = dateParts(toIso.slice(0, 10));
+  if (a.d === b.d && a.m === b.m) return `${b.d} ${b.m} ${b.y}`;
+  return a.m === b.m ? `${a.d} to ${b.d} ${b.m} ${b.y}` : `${a.d} ${a.m} to ${b.d} ${b.m} ${b.y}`;
+};
+const when = (iso, timeKnown = true) => `${Number(iso.slice(8, 10))} ${MONTHS[Number(iso.slice(5, 7)) - 1].slice(0, 3)}${timeKnown ? `, ${hm(iso)}` : ''}`;
+
+const CLIENT_KEY = 'tripRecap.googleClientId';
+const savedClientId = () => localStorage.getItem(CLIENT_KEY) || GOOGLE_CLIENT_ID;
+const session = { token: null, attachmentIds: new Map(), cache: new Map(), baseMails: [], rideMails: [], trips: [], days: null, home: null, rideDays: new Set() };
+let screen = 'welcome';
+let showAll = false;
+const pick = { month: null, a: null, b: null, error: '' };
+let trip = null;
+let mode = null; // 'sample' | 'live'
+let tab = 'expenses';
+let showOther = false;
+let sel = new Set(); // ids of the lines that are ticked into the claim
+let dayIx = 0;
+const photos = new Map();
+
+/* ---------- welcome, sign-in, trip list ---------- */
+function renderWelcome({ setup = false, error = '', progress = '' } = {}) {
+  trip = null;
+  screen = 'welcome';
+  document.body.classList.remove('fit');
+  $('bar-right').innerHTML = '';
+  document.title = 'Trip recap';
+  app.innerHTML = `<section class="welcome">
+    <h1>Trip recap</h1>
+    <p class="sub">Connect Gmail and Calendar, pick a trip or a day, and get its expenses, timeline and receipts.</p>
+    ${progress ? `<p class="progress" role="status">${esc(progress)}</p>` : `<div class="actions">
+      <button class="btn" type="button" data-do="connect">Connect Google</button>
+      <button class="link" type="button" data-do="sample">View a sample trip</button>
+    </div>`}
+    ${error ? `<p class="error" role="alert">${esc(error)}</p>` : ''}
+    ${setup ? `<div class="setup">
+      <h2>One-time setup</h2>
+      <ol>
+        <li>In <a href="https://console.cloud.google.com/apis/library" target="_blank" rel="noopener">Google Cloud Console</a>, create a project and enable the Gmail API and the Google Calendar API.</li>
+        <li>Set up the OAuth consent screen as External and add your own address as a test user.</li>
+        <li>Create an OAuth client ID of type Web application, with <code>${esc(location.origin)}</code> as an authorised JavaScript origin.</li>
+        <li>Paste the client ID below.</li>
+      </ol>
+      <form data-form="client"><input name="id" aria-label="Google OAuth client ID" placeholder="1234567890-abc.apps.googleusercontent.com" value="${esc(savedClientId() ?? '')}" required><button class="btn quiet" type="submit">Save and connect</button></form>
+    </div>` : ''}
+    <p class="fine">Read-only access. Your mail is read in this browser and is not sent to any server.</p>
+  </section>`;
+}
+const progressNote = (text) => {
+  const p = document.querySelector('.progress');
+  if (p) p.textContent = text;
+  else renderWelcome({ progress: text });
+};
+
+const SHOWN = 6;
+function renderTrips() {
+  trip = null;
+  screen = 'trips';
+  document.body.classList.remove('fit');
+  document.title = 'Your trips | Trip recap';
+  $('bar-right').innerHTML = '<button class="link" type="button" data-do="disconnect">Disconnect</button>';
+  const rows = [
+    ...session.trips.map((t) => ({ at: t.start, html: `<li><button type="button" data-trip="${esc(t.bookingId)}"><span><span class="city">${esc(t.to)}</span><span class="when">${dateRange(t.start, t.end)}</span></span><span class="meta">Flight</span><span class="go" aria-hidden="true">›</span></button></li>` })),
+    ...(session.days ?? []).map((d) => ({ at: `${d.from}T12:00:00+05:30`, html: `<li><button type="button" data-day-id="${esc(d.id)}"><span><span class="city">${esc(d.name ?? 'Day out')}</span><span class="when">${dateRange(d.from, d.to)}</span></span><span class="meta">${plural(d.rides, 'ride')}, ${rupee0(d.spend)}</span><span class="go" aria-hidden="true">›</span></button></li>` })),
+  ].sort((a, b) => ms(b.at) - ms(a.at));
+  const shown = showAll ? rows : rows.slice(0, SHOWN);
+  app.innerHTML = `<section class="welcome trips-page">
+    <h1>Your trips</h1>
+    <p class="sub">${rows.length ? 'Flights and long cab days found in your mail.' : session.days === null ? 'Looking through your mail…' : 'No flight or long cab day found in your mail. Add a day to start from a date.'}</p>
+    <ul class="trips">${shown.map((r) => r.html).join('')}</ul>
+    <div class="list-foot">
+      <button class="btn quiet" type="button" data-do="addday">Add a day</button>
+      ${rows.length > shown.length ? `<button class="link" type="button" data-do="earlier">Show ${rows.length - shown.length} earlier</button>` : ''}
+      ${session.days === null ? '<span class="fine" role="status">Looking for day trips…</span>' : ''}
+    </div>
+  </section>`;
+}
+
+/* ---------- add a day: a month to click on, never a text box ---------- */
+const today = () => travelDay(new Date().toISOString());
+const dayLabel = (ymd) => { const p = dateParts(ymd); return `${p.d} ${p.m}`; };
+function renderPicker() {
+  trip = null;
+  screen = 'picker';
+  document.body.classList.remove('fit');
+  document.title = 'Add a day | Trip recap';
+  pick.month ??= today().slice(0, 7);
+  const [y, m] = pick.month.split('-').map(Number);
+  const first = new Date(Date.UTC(y, m - 1, 1));
+  const lead = (first.getUTCDay() + 6) % 7; // weeks start on Monday
+  const count = new Date(Date.UTC(y, m, 0)).getUTCDate();
+  const cells = [...Array(lead).fill(''), ...Array.from({ length: count }, (_, i) => `${pick.month}-${String(i + 1).padStart(2, '0')}`)];
+  const end = pick.b ?? pick.a;
+  const cell = (d) => {
+    if (!d) return '<span></span>';
+    const cls = [d === pick.a || d === end ? 'on' : '', pick.a && d > pick.a && d < end ? 'mid' : '', session.rideDays.has(d) ? 'has' : ''].filter(Boolean).join(' ');
+    return `<button type="button" data-date="${d}" class="${cls}" ${d > today() ? 'disabled' : ''} aria-pressed="${d === pick.a || d === end}" aria-label="${dayLabel(d)}${session.rideDays.has(d) ? ', has cab rides' : ''}">${Number(d.slice(8))}</button>`;
+  };
+  const nextOff = pick.month >= today().slice(0, 7);
+  app.innerHTML = `<section class="welcome picker">
+    <h1>Add a day</h1>
+    <p class="sub">Pick the day you travelled. For a longer trip, pick the first day and then the last.</p>
+    <div class="month">
+      <div class="cal-head"><button class="pager" type="button" data-month="-1" aria-label="Previous month">‹</button><b>${MONTHS[m - 1]} ${y}</b><button class="pager" type="button" data-month="1" aria-label="Next month" ${nextOff ? 'disabled' : ''}>›</button></div>
+      <div class="cal-grid" aria-hidden="true">${['M', 'T', 'W', 'T', 'F', 'S', 'S'].map((w) => `<span class="wd">${w}</span>`).join('')}</div>
+      <div class="cal-grid">${cells.map(cell).join('')}</div>
+      ${session.rideDays.size ? '<p class="fine">A dot marks a day with cab rides.</p>' : ''}
+    </div>
+    ${pick.error ? `<p class="error" role="alert">${esc(pick.error)}</p>` : ''}
+    <div class="actions">
+      <button class="btn" type="button" data-do="openday" ${pick.a ? '' : 'disabled'}>${pick.a ? `Open ${end !== pick.a ? `${dayLabel(pick.a)} to ${dayLabel(end)}` : dayLabel(pick.a)}` : 'Pick a day'}</button>
+      <button class="link" type="button" data-do="trips">Cancel</button>
+    </div>
+  </section>`;
+}
+function pickDate(d) {
+  pick.error = '';
+  if (!pick.a || pick.b || d < pick.a) { pick.a = d; pick.b = null; } else if (d > pick.a) pick.b = d; else pick.b = null;
+  renderPicker();
+}
+function shiftMonth(step) {
+  const [y, m] = pick.month.split('-').map(Number);
+  const d = new Date(Date.UTC(y, m - 1 + step, 1));
+  pick.month = d.toISOString().slice(0, 7);
+  renderPicker();
+}
+
+async function connect() {
+  const clientId = savedClientId();
+  if (!clientId) return renderWelcome({ setup: true });
+  try {
+    if (!session.token) {
+      renderWelcome({ progress: 'Waiting for Google…' });
+      // A token set by the local test harness stands in for the Google window.
+      session.token = globalThis.__tripRecapTestToken ?? await google.signIn(clientId);
+    }
+    renderWelcome({ progress: 'Looking for your trips…' });
+    const now = new Date().toISOString().slice(0, 10);
+    session.baseMails = await google.fetchMails(session.token, google.bookingQuery(addDays(now, -365), addDays(now, 2)), { attachmentIds: session.attachmentIds, cache: session.cache });
+    session.trips = findTrips(parseAll(session.baseMails).parsed);
+    session.days = null;
+    renderTrips();
+    scanRides(); // carries on behind the list; the list fills in when it is done
+  } catch (e) {
+    console.error(e);
+    session.token = null;
+    renderWelcome({ error: e.message, setup: /client|origin|invalid|unauthori/i.test(e.message) });
+  }
+}
+
+google.onWait((secs) => { if (secs && screen === 'welcome') progressNote(`Google asked to slow down. Carrying on in ${secs} seconds…`); });
+
+/** Reads six months of cab receipts to find day trips, and learns where home is. */
+async function scanRides() {
+  const token = session.token;
+  try {
+    const now = new Date().toISOString().slice(0, 10);
+    const mails = await google.fetchMails(token, google.ridesQuery(addDays(now, -180), addDays(now, 2)), { attachmentIds: session.attachmentIds, cache: session.cache });
+    if (session.token !== token) return;
+    session.rideMails = mails;
+    const { parsed } = parseAll(mails);
+    session.home = guessHome(parsed);
+    session.days = findDays(parsed, session.trips, session.home);
+    session.rideDays = new Set(parsed.filter((p) => p.kind === 'ride').map((r) => travelDay(r.pickup.at)));
+  } catch (e) {
+    console.warn('Day trips not found:', e.message);
+    session.days = [];
+  }
+  if (screen === 'trips') renderTrips();
+  if (screen === 'picker') renderPicker();
+}
+
+async function openTrip(t) {
+  const from = addDays(t.start.slice(0, 10), -1);
+  const to = addDays(t.end.slice(0, 10), 3);
+  const booked = t.bookedAt.slice(0, 10);
+  const started = performance.now();
+  let read = 0;
+  const opts = { attachmentIds: session.attachmentIds, cache: session.cache, onProgress: () => progressNote(`Reading ${t.to}. ${++read} mails so far…`) };
+  renderWelcome({ progress: `Reading ${t.to}…` });
+  try {
+    const [inWindow, atBooking, travel, calendar] = await Promise.all([
+      google.fetchMails(session.token, google.rangeQuery(from, to), opts),
+      google.fetchMails(session.token, google.rangeQuery(addDays(booked, -1), addDays(booked, 2), google.BANK_SENDERS), opts),
+      google.fetchMails(session.token, google.rangeQuery(addDays(booked, -1), to, google.TRAVEL_SENDERS), opts),
+      google.fetchCalendar(session.token, `${from}T00:00:00+05:30`, `${to}T00:00:00+05:30`).catch((e) => { console.warn('Calendar not read:', e.message); return []; }),
+    ]);
+    const mails = [...new Map([...session.baseMails, ...inWindow, ...atBooking, ...travel].map((m) => [m.id, m])).values()];
+    const { parsed, skipped, errors } = parseAll(mails);
+    console.info(`Trip recap: ${mails.length} mails in ${((performance.now() - started) / 1000).toFixed(1)} s, ${parsed.length} understood, ${skipped.length} skipped, ${errors.length} failed`);
+    if (errors.length) console.warn('Mails that could not be read:', errors);
+    const built = buildTrip({ parsed, calendar, bookingId: t.bookingId });
+    built.stats.mailsRead = mails.length;
+    built.stats.calendarEvents = calendar.length;
+    built.failed = errors;
+    showTrip(built, 'live');
+  } catch (e) {
+    console.error(e);
+    renderTrips();
+    app.querySelector('.sub').insertAdjacentHTML('afterend', `<p class="error" role="alert">Could not open ${esc(t.to)}: ${esc(e.message)}</p>`);
+  }
+}
+
+/** A trip with no flight: everything in mail between two dates. */
+async function openDay({ from, to, name }) {
+  const label = name ?? (from === to ? dayLabel(from) : `${dayLabel(from)} to ${dayLabel(to)}`);
+  let read = 0;
+  const opts = { attachmentIds: session.attachmentIds, cache: session.cache, onProgress: () => progressNote(`Reading ${label}. ${++read} mails so far…`) };
+  const back = screen;
+  renderWelcome({ progress: `Reading ${label}…` });
+  try {
+    const [mailsIn, calendar] = await Promise.all([
+      google.fetchMails(session.token, google.rangeQuery(addDays(from, -1), addDays(to, 3)), opts),
+      google.fetchCalendar(session.token, `${from}T00:00:00+05:30`, `${addDays(to, 2)}T00:00:00+05:30`).catch((e) => { console.warn('Calendar not read:', e.message); return []; }),
+    ]);
+    const { parsed, errors } = parseAll(mailsIn);
+    const built = buildTrip({ parsed, calendar, range: { from, to }, homeAddress: session.home ?? guessHome(parsed) });
+    if (!built.lines.length && !built.unexplained.length) {
+      pick.error = `Nothing in your mail for ${label}: no cab receipt, food order or bank alert.`;
+      return renderPicker();
+    }
+    built.dates = { from, to };
+    built.failed = errors;
+    showTrip(built, 'live');
+  } catch (e) {
+    console.error(e);
+    pick.error = `Could not open ${label}: ${e.message}`;
+    if (back === 'trips') { renderTrips(); app.querySelector('.sub').insertAdjacentHTML('afterend', `<p class="error" role="alert">${esc(pick.error)}</p>`); } else renderPicker();
+  }
+}
+
+async function openSample() {
+  showTrip(await (await fetch('trip.json')).json(), 'sample');
+}
+
+/* ---------- trip view ---------- */
+const place = (id) => trip.places.find((p) => p.id === id);
+const amountOf = (l) => l.claimed ?? l.paid ?? l.bank?.amount ?? 0;
+const byTime = (x, y) => ms(x.at) - ms(y.at);
+/** Everything that could be on the claim: receipts from mail, and bank payments with no receipt. */
+const allRows = () => [...trip.lines, ...trip.candidates].sort(byTime);
+/** What is on the claim: the ticked rows. The total, the review list and the pack all follow this. */
+const active = () => allRows().filter((l) => sel.has(l.id));
+const line = (id) => allRows().find((l) => l.id === id);
+
+function reviewGroups() {
+  const lines = active();
+  const missing = lines.filter((l) => l.state === 'not-in-mail' || l.state === 'bank-only');
+  const differ = lines.filter((l) => l.delta);
+  const pending = lines.flatMap((l) => (l.pending ?? []).map((text) => ({ l, text })));
+  const gaps = trip.flags.filter((f) => f.type === 'gap');
+  return { missing, differ, pending, gaps, count: missing.filter((l) => !photos.has(l.id)).length + differ.length + pending.length + gaps.length };
+}
+
+/** A bank payment with no receipt, shaped like an expense line so it can be ticked into the claim. */
+const debitLine = (d) => ({
+  id: `bank-${d.id}`, kind: 'other', vendor: payee(d.merchant), at: d.at, title: payee(d.merchant), detail: `${d.channel === 'card' ? 'Card' : 'Bank'} payment, no receipt in mail`,
+  paid: d.amount, bank: { amount: d.amount, at: d.at, via: d.channel ?? 'upi', to: d.merchant, debitId: d.id }, place: d.place, likely: d.likely, online: d.online,
+  state: 'bank-only', source: 'bank', documents: [], pending: [], notes: [],
+});
+
+function refresh() {
+  const lines = active();
+  $('trip-total').innerHTML = `<b>${rupee0(lines.reduce((sum, l) => sum + amountOf(l), 0))}</b><span>${plural(lines.length, 'expense')}</span>`;
+  renderExpenses();
+  renderJourney();
+  renderReview();
+}
+
+function showTrip(t, m) {
+  trip = t;
+  mode = m;
+  screen = 'trip';
+  tab = 'expenses';
+  showOther = false;
+  dayIx = 0;
+  trip.candidates = (trip.unexplained ?? []).map(debitLine);
+  // Receipts start ticked. A bank payment starts ticked only when it was made at an airport or just after a ride dropped you.
+  sel = new Set([...trip.lines.map((l) => l.id), ...trip.candidates.filter((c) => c.likely).map((c) => c.id)]);
+  const dates = trip.dates ? dateRange(trip.dates.from, trip.dates.to) : dateRange(trip.window.start, trip.window.end);
+  const short = dates.replace(/\b(January|February|March|April|June|July|August|September|October|November|December)\b/g, (x) => x.slice(0, 3));
+  document.title = `${trip.destinationCity}, ${dates} | Trip recap`;
+  document.body.classList.add('fit');
+
+  $('bar-right').innerHTML = mode === 'live'
+    ? '<button class="link" type="button" data-do="trips">All trips</button><button class="link" type="button" data-do="disconnect">Disconnect</button>'
+    : '<span>Sample trip</span><button class="link" type="button" data-do="connect">Connect Google</button>';
+
+  const TABS = [['expenses', 'Expenses'], ['journey', 'Journey'], ['review', 'Review']];
+  app.innerHTML = `<section class="trip-head">
+      <div><h1 title="${esc(trip.destinationCity)}">${esc(trip.destinationCity)}</h1><p class="dates">${short}</p></div>
+      <div class="tabs" role="tablist">
+        ${TABS.map(([id, label]) => `<button role="tab" type="button" id="tab-${id}" aria-controls="panel-${id}" aria-selected="${tab === id}" data-tab="${id}">${label}${id === 'review' ? '<span class="n" id="review-n"></span>' : ''}</button>`).join('')}
+      </div>
+      <p class="total" id="trip-total"></p>
+    </section>
+    ${TABS.map(([id]) => `<section class="panel" role="tabpanel" id="panel-${id}" aria-labelledby="tab-${id}" ${tab === id ? '' : 'hidden'}></section>`).join('')}`;
+  refresh();
+  window.scrollTo(0, 0);
+}
+
+function setTab(id) {
+  tab = id;
+  for (const b of document.querySelectorAll('[data-tab]')) b.setAttribute('aria-selected', String(b.dataset.tab === id));
+  for (const p of document.querySelectorAll('.panel')) p.hidden = p.id !== `panel-${id}`;
+}
+
+/* ---------- journey: one list per day, read top to bottom ---------- */
+const DAY_START_H = 4; // a travel day runs 04:00 to 04:00, so a midnight ride stays with its evening
+const dayKey = (iso) => new Date(ms(iso) + (5.5 - DAY_START_H) * 3600e3).toISOString().slice(0, 10);
+/** Bank alerts name payees as shouting text or UPI handles; show them as plain names. */
+const payee = (name) => {
+  let x = String(name ?? '');
+  if (x.includes('@')) x = x.split('@')[0].replace(/^(phi|paytm|bharatpe|gpay|q)\./i, '').replace(/[._-]+/g, ' ').replace(/\d{4,}/g, '').trim();
+  if (x === x.toUpperCase() || x === x.toLowerCase()) x = x.toLowerCase().replace(/\b[a-z]/g, (c) => c.toUpperCase());
+  return x || String(name ?? '');
+};
+const eventName = (title) => {
+  let x = title.replace(/\s*\(.*?\)/g, '');
+  if (x.includes('<>')) x = x.split('<>')[0];
+  return x.trim();
+};
+
+function renderJourney() {
+  const segs = trip.segments;
+  // A stop is anywhere you stood still: a stay between two movements, or the start of a stretch mail cannot explain.
+  const stays = segs.filter((g) => g.type === 'dwell' || g.type === 'gap');
+  const stayPlace = (g) => (g.type === 'dwell' ? g.place : g.from);
+  const gapBetween = (g, a, b) => Math.max(0, ms(g.start) - b, a - ms(g.end));
+  /** The stop something belongs to: the named place if known, else where you were (or were heading) at that time. */
+  const stopFor = (startIso, endIso, placeId) => {
+    const a = ms(startIso);
+    const b = ms(endIso);
+    const pool = placeId && stays.some((g) => stayPlace(g) === placeId) ? stays.filter((g) => stayPlace(g) === placeId) : stays;
+    return [...pool].sort((p, q) => gapBetween(p, a, b) - gapBetween(q, a, b))[0];
+  };
+  const extras = new Map(stays.map((g) => [g, []]));
+  const pay = (at, name, amount, noReceipt) => ({ at, amount, html: `<div class="extra"><span>${esc(name)}${noReceipt ? ' <span class="sub">no receipt</span>' : ''}</span><span class="amt">${rupee0(amount)}</span></div>` });
+  for (const l of active().filter((x) => x.kind !== 'ride' && ((x.kind === 'meal' && x.source === 'mail') || x.state === 'bank-only'))) {
+    const g = stopFor(l.at, l.at, l.place);
+    if (g) extras.get(g).push(pay(l.at, l.title.split(',')[0], amountOf(l), l.state === 'bank-only'));
+  }
+  const planned = new Map();
+  for (const e of trip.events.filter((x) => x.role === 'meeting')) {
+    const g = stopFor(e.start, e.end, e.place);
+    if (g) planned.set(g, [...(planned.get(g) ?? []), e]);
+  }
+  /** What was paid and planned at a stop, on one travel day (an overnight stay shows each day's own). */
+  const detail = (g, key, d) => {
+    const mine = (extras.get(g) ?? []).filter((x) => dayKey(x.at) === key).sort((p, q) => ms(p.at) - ms(q.at));
+    const cal = (planned.get(g) ?? []).filter((e) => dayKey(e.start) === key);
+    d.spend += mine.reduce((t, x) => t + x.amount, 0);
+    return mine.map((x) => x.html).join('')
+      + (cal.length ? `<div class="extra cal" title="${esc(cal.map((e) => `${eventName(e.title)}, ${hm(e.start)} to ${hm(e.end)}`).join('\n'))}"><span>On your calendar: ${esc(cal.map((e) => `${eventName(e.title)} ${hm(e.start)}`).join(', '))}</span></div>` : '');
+  };
+
+  const days = new Map();
+  const day = (iso) => {
+    const key = dayKey(iso);
+    if (!days.has(key)) days.set(key, { rows: [], rides: 0, spend: 0 });
+    return days.get(key);
+  };
+  const stop = (time, placeId, sub = '', more = '') => `<li class="stop"><time>${time}</time><span class="rail"></span><div class="body"><div class="name">${esc(place(placeId).label)}${sub ? ` <span class="sub">${sub}</span>` : ''}</div>${more}</div></li>`;
+  const move = (cls, text, amt = '') => `<li class="${cls}"><time></time><span class="rail"></span><div class="body">${text}</div><span class="amt">${amt}</span></li>`;
+
+  segs.forEach((g, i) => {
+    const d = day(g.start);
+    const key = dayKey(g.start);
+    if (g.type === 'dwell') {
+      const overnight = dayKey(g.end) !== key || (place(g.place).type === 'hotel' && g.minutes > 360);
+      d.rows.push(stop(hm(g.start), g.place, overnight ? 'Overnight' : g.minutes ? dur(g.minutes) : '', detail(g, key, d)));
+      return;
+    }
+    const prev = segs[i - 1];
+    // Starting a day from where the night was spent: show that place again, with that morning's payments.
+    if (!prev || (prev.type === 'dwell' && dayKey(prev.start) !== key)) d.rows.push(stop(hm(g.start), g.from, '', prev ? detail(prev, key, d) : ''));
+    if (g.type === 'ride') {
+      const l = line(g.lineId);
+      d.rides++;
+      if (sel.has(l.id)) d.spend += l.paid;
+      const what = l.ride.km != null ? `${esc(l.vendor)} ${esc(l.ride.product.replace(/^Uber\s+/i, ''))}, ${Math.round(l.ride.km)} km, ${dur(g.minutes)}` : `${esc(l.vendor)}, booked ahead${g.endApprox ? '. Arrival time is when the invoice was mailed' : ''}`;
+      d.rows.push(move('leg', what, sel.has(l.id) ? rupee0(l.paid) : '<span class="sub">not claimed</span>'));
+    } else if (g.type === 'flight') {
+      d.rows.push(move('flight', `${esc(g.flight)}, ${dur(g.minutes)}${g.leg.seat ? `, seat ${esc(g.leg.seat)}` : ''}${g.leg.arrivalDisagrees ? '<br>Two mails give different landing times. The newer one is shown.' : ''}`));
+    } else {
+      d.rows.push(move('gap', g.near ? `The next pickup was nearby, at ${esc(place(g.to).label)}. Nothing in mail for the move.` : `Nothing in mail for this stretch. ${esc(g.question ?? '')}`));
+    }
+    const next = segs[i + 1];
+    if (next?.type !== 'dwell') d.rows.push(stop(g.endKnown === false ? '' : hm(g.end), g.to, '', next?.type === 'gap' ? detail(next, key, d) : ''));
+  });
+
+  const list = [...days.entries()].sort();
+  dayIx = Math.min(dayIx, list.length - 1);
+  const pager = (step, label, off) => (list.length > 1 ? `<button class="pager" type="button" data-day="${step}" aria-label="${label}" ${off ? 'disabled' : ''}>${step < 0 ? '‹' : '›'}</button>` : '');
+  $('panel-journey').innerHTML = `<div class="days" style="--n:${list.length}">${list.map(([key, d], i) => {
+    const dp = dateParts(key);
+    return `<article class="day${i === dayIx ? ' on' : ''}"><div class="day-head">${pager(-1, 'Previous day', i === 0)}<h3>${dp.wd} ${dp.d} ${dp.m}</h3>${pager(1, 'Next day', i === list.length - 1)}<p>${plural(d.rides, 'ride')}, ${rupee0(d.spend)}</p></div><ol class="tl">${d.rows.join('')}</ol></article>`;
+  }).join('')}</div>`;
+}
+
+/* ---------- review ---------- */
+const photoBtn = (l) => `<label class="link">${photos.has(l.id) ? 'Photo added' : 'Add a photo'}<input type="file" accept="image/*,application/pdf" data-photo="${l.id}"></label>`;
+function renderReview() {
+  const { missing, differ, pending, gaps, count } = reviewGroups();
+  const li = (what, amt, why, act = '') => `<li><span class="what" title="${esc(what)}">${esc(what)}</span><span class="amt">${amt}</span><span class="why">${esc(why)}</span>${act ? `<span class="act">${act}</span>` : ''}</li>`;
+  const lines = active();
+  const failed = trip.failed ?? [];
+  const items = [
+    ...missing.map((l) => li(l.source === 'report' ? l.vendor : l.title, rupee(amountOf(l)), l.bank ? `No receipt in mail. Paid by ${l.bank.via === 'card' ? 'card' : 'UPI'} on ${when(l.bank.at)}` : `No receipt in mail and no bank alert. ${l.detail}`, photoBtn(l))),
+    ...differ.map((l) => li(l.title.split(',')[0], `${l.delta > 0 ? '+' : '−'}${rupee(Math.abs(l.delta))}`, `Paid ${rupee(l.paid)}, claimed ${rupee(l.claimed)}. ${l.kind === 'meal' ? 'Fees are on separate invoices.' : 'The tax invoice carries the paise.'}`)),
+    ...pending.map(({ l, text }) => li(l.title.split(',')[0], rupee(l.paid), text)),
+    ...gaps.map((f) => li(f.question, `${hm(f.start)} to ${hm(f.end)}`, f.near ? 'Same area. Nothing in mail for the move.' : 'Nothing in mail covers this stretch.')),
+    ...failed.map((f) => li(f.subject, '', `This mail could not be read. ${f.error}`)),
+  ];
+  $('panel-review').innerHTML = `${items.length ? `<ul class="list review">${items.join('')}</ul>` : '<p class="empty">Nothing to review.</p>'}
+    <p class="note">${plural(lines.filter((l) => l.bank).length, 'expense')} of ${lines.length} match a bank debit.</p>`;
+  $('review-n').textContent = count || '';
+}
+
+/* ---------- expenses ---------- */
+const STATUS = { matched: 'Matched', 'cash-via-upi': 'Matched', cash: 'Cash', 'no-debit': 'No debit found', 'amounts-differ': 'Amounts differ', 'document-pending': 'Invoice pending', 'bank-only': 'No receipt', 'not-in-mail': 'No receipt' };
+// A missing invoice is its own column; the status says whether the money left the bank.
+const statusOf = (l) => (l.state === 'document-pending' ? (l.bank ? 'Matched' : 'No debit found') : STATUS[l.state] ?? '');
+const pendingLabel = (l) => (l.pending.every((t) => /My Trips/.test(t)) ? 'Invoice on My Trips' : 'Invoice pending');
+const DOC_NAME = { 'tax-invoice': 'Tax invoice', 'restaurant-tax-invoice': 'Tax invoice', 'airline-gst-invoice': 'Tax invoice', 'e-ticket': 'E-ticket', voucher: 'Voucher' };
+const receiptName = (l) => `${l.vendor.toLowerCase()}-${l.at.slice(0, 10)}-${hm(l.at).replace(':', '')}.html`;
+function receiptHtml(l) {
+  const r = l.ride;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Uber receipt ${r.at.slice(0, 16)}</title><style>body{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 20px;color:#111}h1{font-size:22px}table{width:100%;border-collapse:collapse;margin:14px 0}td{padding:6px 0;border-bottom:1px solid #ddd}td:last-child{text-align:right}small{color:#555}</style></head><body>
+<h1>Uber receipt</h1><p>Requested ${r.at.slice(0, 10)} ${hm(r.at)} IST<br>${esc(r.product)}, ${r.km} km, ${r.minutes} min, plate ${esc(r.plate)}, driver ${esc(r.driver)}</p>
+<p><b>${hm(r.pickup.at)}</b> ${esc(r.pickup.address)}<br><b>${hm(r.drop.at)}</b> ${esc(r.drop.address)}</p>
+<table>${r.fare.map((f) => `<tr><td>${esc(f.label)}</td><td>${f.amount < 0 ? '-' : ''}₹${Math.abs(f.amount).toFixed(2)}</td></tr>`).join('')}<tr><td><b>Total</b></td><td><b>₹${l.paid.toFixed(2)}</b></td></tr><tr><td>Paid by ${esc(r.payment.methods.join(', '))}</td><td>${r.payment.at ? hm(r.payment.at) : ''}</td></tr></table>
+<small>Rendered by Trip recap from the Uber receipt mail (Gmail message ${l.messageId}). ${r.layout === 'gst-inclusive' ? `Includes GST of ₹${r.gstIncluded}. The tax invoice is on the Uber trip page.` : 'Uber states this receipt is not a tax invoice but can be used for official reimbursement.'}</small></body></html>`;
+}
+function docsCell(l) {
+  if (l.kind === 'ride' && l.ride.fare) return `<button class="link" type="button" data-receipt="${l.id}">Receipt</button>`;
+  if (l.source !== 'mail') return sel.has(l.id) ? photoBtn(l) : '';
+  const docs = l.documents.filter((d) => d.source === 'attachment');
+  const main = ['tax-invoice', 'restaurant-tax-invoice', 'airline-gst-invoice', 'e-ticket', 'voucher'].map((t) => docs.find((d) => d.type === t)).find(Boolean) ?? docs[0];
+  const out = [];
+  if (main) {
+    const id = main.messageId ?? l.messageId;
+    out.push(mode === 'live'
+      ? `<button class="link" type="button" data-att="${esc(`${id}|${main.name}`)}">${DOC_NAME[main.type] ?? 'Document'}</button>`
+      : `<a href="https://mail.google.com/mail/u/0/#all/${id}" target="_blank" rel="noopener" title="${esc(main.name)}">${DOC_NAME[main.type] ?? 'Document'}</a>`);
+  }
+  if (l.pending?.length) out.push(`<span class="pending">${pendingLabel(l)}</span>`);
+  return out.join('');
+}
+function renderExpenses() {
+  const on = (l) => sel.has(l.id);
+  // Bank payments that look unrelated (a card bill, an app store) stay folded into one row until asked for.
+  const folded = showOther ? [] : trip.candidates.filter((c) => c.online && !on(c));
+  const rows = allRows().filter((l) => !folded.includes(l));
+  const flagged = (l) => on(l) && (['amounts-differ', 'bank-only', 'not-in-mail', 'no-debit'].includes(l.state) || (l.state === 'document-pending' && !l.bank)) && !photos.has(l.id);
+  const name = (l) => (l.source === 'report' ? l.vendor : l.title);
+  const oneDay = new Set(rows.map((l) => travelDay(l.at))).size === 1; // a day trip: the time says more than the date
+  $('panel-expenses').innerHTML = `<div class="table-wrap"><table class="${rows.length > 13 ? 'dense' : ''}"><thead><tr><th class="tick"><span class="sr">On the claim</span></th><th>${oneDay ? 'Time' : 'Date'}</th><th>Expense</th><th class="num">Amount</th><th>Status</th><th>Receipt</th></tr></thead>
+  <tbody>${rows.map((l) => `<tr class="${on(l) ? '' : 'off'}"><td class="tick"><label class="check"><input type="checkbox" data-tick="${esc(l.id)}" ${on(l) ? 'checked' : ''} aria-label="${esc(name(l))}, ${rupee(amountOf(l))}"><span></span></label></td>
+    <td class="when">${oneDay ? (l.timeKnown === false ? '' : hm(l.at)) : when(l.at, false)}</td>
+    <td class="what" title="${esc(name(l))}">${esc(name(l))}<span class="detail">${esc(l.source === 'mail' ? `${l.vendor}${l.kind === 'ride' && l.ride.km != null ? `, ${l.ride.km} km` : ''}` : l.detail)}</span></td>
+    <td class="num">${rupee(amountOf(l))}</td>
+    <td class="status ${flagged(l) ? 'flag' : ''}">${photos.has(l.id) ? 'Photo added' : statusOf(l)}</td>
+    <td class="docs">${docsCell(l)}</td></tr>`).join('')}${folded.length ? `<tr class="off more"><td></td><td></td><td colspan="4"><button class="link" type="button" data-do="other">${plural(folded.length, 'other bank payment')} on these days</button></td></tr>` : ''}</tbody>
+  <tfoot><tr><td></td><td></td><td>Total</td><td class="num">${rupee(active().reduce((t, l) => t + amountOf(l), 0))}</td><td></td><td class="docs"><button class="btn quiet" type="button" data-do="pack">Download all</button></td></tr></tfoot></table></div>`;
+}
+
+function csv() {
+  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const head = ['date', 'time', 'kind', 'vendor', 'description', 'paid_per_mail', 'bank_debit', 'claimed', 'status'];
+  return [head.join(','), ...active().map((l) => [l.at.slice(0, 10), l.timeKnown === false ? '' : hm(l.at), l.kind, l.vendor, `${l.title}${l.detail ? `. ${l.detail}` : ''}`, l.paid ?? '', l.bank?.amount ?? '', l.claimed ?? '', statusOf(l)].map(q).join(','))].join('\n');
+}
+async function downloadPack(button) {
+  const files = [{ name: 'expenses.csv', data: csv() }];
+  for (const l of active().filter((x) => x.kind === 'ride' && x.ride.fare)) files.push({ name: `receipts/${receiptName(l)}`, data: receiptHtml(l) });
+  for (const [id, f] of photos) files.push({ name: `photos/${id}-${f.name}`, data: new Uint8Array(await f.arrayBuffer()) });
+  const docs = active().flatMap((l) => l.documents.filter((d) => d.source === 'attachment').map((d) => ({ l, d, key: `${d.messageId ?? l.messageId}|${d.name}` })));
+  if (mode === 'live') {
+    let n = 0;
+    try {
+      for (const { d, key } of docs) {
+        button.textContent = `Fetching ${++n} of ${docs.length}…`;
+        const ref = session.attachmentIds.get(key);
+        if (ref) files.push({ name: `invoices/${d.name}`, data: new Uint8Array(await (await google.fetchAttachment(session.token, ref)).arrayBuffer()) });
+      }
+    } finally {
+      button.textContent = 'Download all';
+    }
+  } else {
+    files.push({ name: 'pdfs-still-in-gmail.txt', data: `These attachments belong to this trip and are still in Gmail.\nThey join the pack once Google is connected.\n\n${docs.map(({ l, d }) => `${d.name}  (${l.title})`).join('\n')}\n` });
+  }
+  for (const [id] of [...photos].filter(([id]) => !sel.has(id))) files.splice(files.findIndex((f) => f.name.startsWith(`photos/${id}-`)), 1);
+  download(`${trip.destinationCity.toLowerCase().replace(/\W+/g, '-')}-${(trip.dates?.from ?? trip.window.start).slice(0, 10)}-pack.zip`, makeZip(files));
+}
+
+/* ---------- events ---------- */
+document.addEventListener('click', async (e) => {
+  const t = e.target;
+  const act = t.closest('[data-do]')?.dataset.do;
+  if (act === 'connect') return connect();
+  if (act === 'sample') return openSample();
+  if (act === 'trips') { pick.error = ''; return renderTrips(); }
+  if (act === 'addday') { pick.a = pick.b = null; pick.error = ''; pick.month = null; return renderPicker(); }
+  if (act === 'other') { showOther = true; return renderExpenses(); }
+  if (act === 'earlier') { showAll = true; return renderTrips(); }
+  if (act === 'openday' && pick.a) return openDay({ from: pick.a, to: pick.b ?? pick.a });
+  if (act === 'disconnect') { session.token = null; session.cache.clear(); session.days = null; session.rideDays = new Set(); session.home = null; showAll = false; return renderWelcome(); }
+  if (act === 'pack') return downloadPack(t.closest('[data-do]')).catch((err) => alert(err.message));
+  if (t.closest('#home')) return session.token ? renderTrips() : renderWelcome();
+  const tripBtn = t.closest('[data-trip]');
+  if (tripBtn) return openTrip(session.trips.find((x) => x.bookingId === tripBtn.dataset.trip));
+  const dayBtn = t.closest('[data-day-id]');
+  if (dayBtn) return openDay(session.days.find((x) => x.id === dayBtn.dataset.dayId));
+  const date = t.closest('[data-date]');
+  if (date) return pickDate(date.dataset.date);
+  const month = t.closest('[data-month]');
+  if (month) return shiftMonth(Number(month.dataset.month));
+  const pg = t.closest('[data-day]');
+  if (pg) { dayIx += Number(pg.dataset.day); return renderJourney(); }
+  const tabBtn = t.closest('[data-tab]');
+  if (tabBtn) return setTab(tabBtn.dataset.tab);
+  const rec = t.closest('[data-receipt]');
+  if (rec) { const l = line(rec.dataset.receipt); return download(receiptName(l), new Blob([receiptHtml(l)], { type: 'text/html' })); }
+  const att = t.closest('[data-att]');
+  if (att) {
+    const ref = session.attachmentIds.get(att.dataset.att);
+    if (!ref) return;
+    try { download(att.dataset.att.split('|')[1], await google.fetchAttachment(session.token, ref)); } catch (err) { alert(err.message); }
+  }
+});
+document.addEventListener('submit', (e) => {
+  if (e.target.dataset.form !== 'client') return;
+  e.preventDefault();
+  localStorage.setItem(CLIENT_KEY, new FormData(e.target).get('id').trim());
+  connect();
+});
+document.addEventListener('change', (e) => {
+  const tick = e.target.closest('[data-tick]');
+  if (tick) {
+    if (tick.checked) sel.add(tick.dataset.tick); else sel.delete(tick.dataset.tick);
+    const top = $('panel-expenses').scrollTop;
+    refresh();
+    $('panel-expenses').scrollTop = top;
+    return document.querySelector(`[data-tick="${CSS.escape(tick.dataset.tick)}"]`)?.focus();
+  }
+  const input = e.target.closest('[data-photo]');
+  if (!input?.files?.[0]) return;
+  photos.set(input.dataset.photo, input.files[0]);
+  refresh();
+});
+
+renderWelcome();
