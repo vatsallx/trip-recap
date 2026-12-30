@@ -46,6 +46,10 @@ window.fetch = async (input, init) => {
     const att = tail.match(/^messages\/([^/]+)\/attachments\//);
     if (att) { log.attachments++; return json({ data: b64url('%PDF-1.4 stand-in file') }); }
     const m = mails.find((x) => x.id === tail.split('/')[1]);
+    if (url.searchParams.get('format') === 'raw') {
+      log.raws = (log.raws ?? 0) + 1;
+      return json({ id: m.id, raw: b64url(`From: ${m.fromName ?? ''} <${m.from}>\r\nTo: you@example.com\r\nSubject: ${m.subject}\r\nDate: ${new Date(m.date).toUTCString()}\r\nMIME-Version: 1.0\r\nContent-Type: text/plain; charset=utf-8\r\n\r\n${m.body}`) });
+    }
     if (url.searchParams.get('format') === 'metadata') {
       log.peeks = (log.peeks ?? 0) + 1;
       return json({ id: m.id, internalDate: String(new Date(m.date).getTime()), snippet: m.body.replace(/[|\s]+/g, ' ').trim().slice(0, 200), payload: { headers: [{ name: 'Subject', value: m.subject }] } });
@@ -55,7 +59,7 @@ window.fetch = async (input, init) => {
       id: m.id, threadId: m.threadId, internalDate: String(new Date(m.date).getTime()),
       payload: {
         mimeType: 'multipart/mixed',
-        headers: [{ name: 'From', value: `"${m.fromName ?? ''}" <${m.from}>` }, { name: 'Subject', value: m.subject }],
+        headers: [{ name: 'From', value: `"${m.fromName ?? ''}" <${m.from}>` }, { name: 'To', value: 'you@example.com' }, { name: 'Subject', value: m.subject }],
         parts: [
           // Bank alerts arrive as HTML only, one table cell with <br> between sentences, exactly as HDFC sends them.
           /hdfcbank/.test(m.from) && /UPI txn/.test(m.subject)

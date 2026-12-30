@@ -276,6 +276,27 @@ export async function fetchStrays(token, query, { store, settled = false, backgr
   return out.filter((s) => /\b(debited|spent|withdrawn|paid|purchase|payment of)\b/i.test(`${s.subject} ${s.snippet}`) && /(?:rs\.?|inr|₹|usd)\s?[\d,]+/i.test(`${s.subject} ${s.snippet}`) && !/\b(otp|one time password|statement|credited to your|will be debited|due)\b/i.test(`${s.subject} ${s.snippet}`));
 }
 
+/**
+ * A mail exactly as it was sent, for receipts that have no attached file:
+ * `eml` is the original message byte for byte (it opens in any mail app and carries the sender's signature headers),
+ * `html` is the body the sender designed, untouched, and `text` is the plain body for mails with no design.
+ */
+export async function fetchOriginal(token, id) {
+  const [raw, full] = await Promise.all([
+    api(token, `${GMAIL}/messages/${id}?format=raw`),
+    api(token, `${GMAIL}/messages/${id}?format=full`),
+  ]);
+  const header = (name) => full.payload.headers?.find((h) => h.name.toLowerCase() === name)?.value ?? '';
+  let html = '';
+  let text = '';
+  (function walk(part) {
+    if (!part.filename && part.mimeType === 'text/html' && part.body?.data) html += utf8(part.body.data);
+    else if (!part.filename && part.mimeType === 'text/plain' && part.body?.data) text += utf8(part.body.data);
+    (part.parts ?? []).forEach(walk);
+  })(full.payload);
+  return { id, eml: b64(raw.raw), html, text, from: header('from'), to: header('to'), subject: header('subject'), date: new Date(Number(full.internalDate)).toISOString() };
+}
+
 export async function fetchAttachment(token, { messageId, attachmentId, filename, mimeType }) {
   if (!attachmentId) {
     // Known from an earlier visit by file name only: ask for the mail's current handle.

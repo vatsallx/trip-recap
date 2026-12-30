@@ -378,14 +378,6 @@ async function openMonth(key) {
 }
 
 const BILL_STATUS = { matched: 'Matched', 'paid-foreign': 'In dollars', 'no-debit': 'No debit found' };
-const billFile = (l) => `${l.vendor.toLowerCase().replace(/\W+/g, '-')}-${l.at.slice(0, 10)}.pdf`;
-/** The mail, as a PDF: what you would get by printing it from Gmail. */
-const mailPdf = (c) => textPdf([
-  { text: c.subject, bold: true, size: 14 },
-  { text: `From: ${c.from}`, gap: 8 },
-  { text: `Date: ${new Date(c.date).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long', timeStyle: 'short' })} IST` },
-  ...c.lines.map((text, i) => ({ text, gap: i ? 0 : 16 })),
-]);
 function showMonth() {
   trip = null;
   screen = 'month';
@@ -397,7 +389,7 @@ function showMonth() {
   for (const l of on) totals[l.currency] = (totals[l.currency] ?? 0) + l.amount;
   const doc = (l) => (l.documents[0]
     ? `<button class="link" type="button" data-att="${esc(`${l.messageId}|${l.documents[0].name}`)}">Invoice</button>`
-    : `<button class="link" type="button" data-mailpdf="${esc(l.id)}">Receipt</button>`);
+    : `<button class="link" type="button" data-original="${esc(l.messageId)}">Receipt</button>`);
   app.innerHTML = `<section class="trip-head">
       <div><h1>Subscriptions</h1><p class="dates">${esc(month.label)}</p></div>
       <button class="btn quiet" type="button" data-do="pack">Download all</button>
@@ -418,12 +410,16 @@ async function downloadMonth(button) {
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const files = [{ name: 'expenses.csv', data: [['date', 'time', 'vendor', 'description', 'currency', 'amount', 'paid_by', 'status', 'order'].join(','), ...on.map((l) => [l.at.slice(0, 10), hm24(l.at), l.vendor, l.title, l.currency, l.amount, l.bank ? `${l.bank.via === 'upi' ? 'UPI' : l.bank.instrument}` : l.method, BILL_STATUS[l.state], l.order].map(q).join(','))].join('\n') }];
   try {
-    for (const [i, l] of on.entries()) {
-      button.textContent = `Fetching ${i + 1} of ${on.length}…`;
-      const ref = l.documents[0] && session.attachmentIds.get(`${l.messageId}|${l.documents[0].name}`);
-      if (ref) files.push({ name: l.documents[0].name, data: new Uint8Array(await (await google.fetchAttachment(tok, ref)).arrayBuffer()) });
-      else if (l.copy) files.push({ name: billFile(l), data: mailPdf(l.copy) });
+    let n = 0;
+    const step = () => { button.textContent = `Fetching ${++n} of ${on.length}…`; };
+    for (const l of on.filter((x) => x.documents[0])) {
+      step();
+      const ref = session.attachmentIds.get(`${l.messageId}|${l.documents[0].name}`);
+      if (!ref) throw new Error(`${l.documents[0].name} could not be found on its mail. Press Refresh on the list and try again.`);
+      files.push({ name: `invoices/${l.documents[0].name}`, data: new Uint8Array(await (await google.fetchAttachment(tok, ref)).arrayBuffer()) });
     }
+    // A bill with no attached file: the mail itself is the receipt, so the original mail goes in.
+    files.push(...await originalFiles(on.filter((x) => !x.documents[0]).map((l) => ({ id: l.messageId, name: mailFile(l.vendor, l.at) })), step));
   } finally {
     button.textContent = 'Download all';
   }
@@ -723,7 +719,7 @@ function receiptHtml(l) {
 <small>Rendered by Trip recap from the Uber receipt mail (Gmail message ${l.messageId}). ${r.layout === 'gst-inclusive' ? `Includes GST of ₹${r.gstIncluded}. The tax invoice is on the Uber trip page.` : 'Uber states this receipt is not a tax invoice but can be used for official reimbursement.'}</small></body></html>`;
 }
 function docsCell(l) {
-  if (l.kind === 'ride' && l.ride.fare) return `<button class="link" type="button" data-receipt="${l.id}">Receipt</button>`;
+  if (l.kind === 'ride' && l.ride.fare) return mode === 'live' ? `<button class="link" type="button" data-original="${esc(l.messageId)}">Receipt</button>` : `<button class="link" type="button" data-receipt="${l.id}">Receipt</button>`;
   if (l.source !== 'mail') return sel.has(l.id) ? photoBtn(l) : '';
   const docs = l.documents.filter((d) => d.source === 'attachment');
   const main = ['tax-invoice', 'restaurant-tax-invoice', 'airline-gst-invoice', 'e-ticket', 'voucher'].map((t) => docs.find((d) => d.type === t)).find(Boolean) ?? docs[0];
@@ -762,7 +758,9 @@ function csv() {
 }
 async function downloadPack(button) {
   const files = [{ name: 'expenses.csv', data: csv() }];
-  for (const l of active().filter((x) => x.kind === 'ride' && x.ride.fare)) files.push({ name: `receipts/${receiptName(l, 'pdf')}`, data: receiptPdf(l) });
+  const rides = active().filter((x) => x.kind === 'ride' && x.ride.fare);
+  // Without Google (the sample trip) there is no mail to fetch, so the receipt is a rendering and says so.
+  if (mode !== 'live') for (const l of rides) files.push({ name: `receipts/${receiptName(l, 'pdf')}`, data: receiptPdf(l) });
   for (const [id, f] of photos) files.push({ name: `photos/${id}-${f.name}`, data: new Uint8Array(await f.arrayBuffer()) });
   const docs = active().flatMap((l) => l.documents.filter((d) => d.source === 'attachment').map((d) => ({ l, d, key: `${d.messageId ?? l.messageId}|${d.name}` })));
   if (mode === 'live') {
@@ -771,8 +769,12 @@ async function downloadPack(button) {
       for (const { d, key } of docs) {
         button.textContent = `Fetching ${++n} of ${docs.length}…`;
         const ref = session.attachmentIds.get(key);
-        if (ref) files.push({ name: `invoices/${d.name}`, data: new Uint8Array(await (await google.fetchAttachment(tok, ref)).arrayBuffer()) });
+        // Never hand over a pack that is quietly missing a file.
+        if (!ref) throw new Error(`${d.name} could not be found on its mail. Go back to All trips, press Refresh and try again.`);
+        files.push({ name: `invoices/${d.name}`, data: new Uint8Array(await (await google.fetchAttachment(tok, ref)).arrayBuffer()) });
       }
+      // A cab receipt has no attached file: the mail is the receipt, so the original mail goes in.
+      files.push(...await originalFiles(rides.map((l) => ({ id: l.messageId, name: mailFile(l.vendor, l.at) })), () => { button.textContent = `Fetching receipt ${++n - docs.length} of ${rides.length}…`; }));
     } finally {
       button.textContent = 'Download all';
     }
@@ -781,6 +783,62 @@ async function downloadPack(button) {
   }
   for (const [id] of [...photos].filter(([id]) => !sel.has(id))) files.splice(files.findIndex((f) => f.name.startsWith(`photos/${id}-`)), 1);
   download(`${trip.destinationCity.toLowerCase().replace(/\W+/g, '-')}-${(trip.dates?.from ?? trip.window.start).slice(0, 10)}-pack.zip`, makeZip(files));
+}
+
+/* ---------- original mails, for receipts that have no attached file ---------- */
+const originals = new Map(); // message id -> the mail as sent
+async function original(id) {
+  if (!originals.has(id)) originals.set(id, google.fetchOriginal(tok, id).catch((e) => { originals.delete(id); throw e; }));
+  return originals.get(id);
+}
+const attr = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
+/**
+ * One page that shows each mail exactly as its sender made it, under the same From / To / Date strip a mail app prints,
+ * one mail per sheet. Nothing is retyped: each body sits in its own frame, with scripts off.
+ */
+function printPage(mails, { print = false } = {}) {
+  const sheet = (m) => `<section><header><h1>${esc(m.subject)}</h1><p><b>From</b> ${esc(m.from)}</p><p><b>To</b> ${esc(m.to)}</p><p><b>Date</b> ${esc(new Date(m.date).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'full', timeStyle: 'short' }))} IST</p></header>
+<iframe sandbox="allow-same-origin" scrolling="no" srcdoc="${attr(m.html || `<pre style="font:13px/1.5 -apple-system,system-ui,sans-serif;white-space:pre-wrap;margin:0">${esc(m.text)}</pre>`)}"></iframe></section>`;
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(mails.length === 1 ? mails[0].subject : `${mails.length} receipts`)}</title>
+<style>body{margin:0;font:13px/1.5 -apple-system,system-ui,sans-serif;color:#1d1d1f}section{max-width:760px;margin:0 auto;padding:24px;break-after:page}section:last-child{break-after:auto}header{border-bottom:1px solid #d2d2d7;padding-bottom:12px;margin-bottom:16px}h1{font-size:17px;margin:0 0 6px}header p{margin:0;color:#515154}header b{display:inline-block;width:44px;color:#86868b;font-weight:400}iframe{display:block;width:100%;border:0}@media print{section{padding:0}}</style></head>
+<body>${mails.map(sheet).join('\n')}
+<script>
+const frames = [...document.querySelectorAll('iframe')];
+// Mails rarely declare a doctype, and then only the body reports the full height.
+const fit = (f) => { try { const d = f.contentDocument; f.style.height = '0'; f.style.height = Math.max(d.body.scrollHeight, d.documentElement.scrollHeight) + 'px'; } catch (e) {} };
+let left = frames.length;
+// Pictures in a mail arrive late and change its height, so it is measured again before printing.
+const ready = () => { frames.forEach(fit); for (const ms of [300, 1200, 3000]) setTimeout(() => frames.forEach(fit), ms); if (${print ? 'true' : 'false'}) setTimeout(() => { frames.forEach(fit); window.print(); }, 1500); };
+frames.forEach((f) => { const done = () => { fit(f); if (--left === 0) ready(); }; if (f.contentDocument && f.contentDocument.readyState === 'complete') done(); else f.addEventListener('load', done, { once: true }); });
+addEventListener('resize', () => frames.forEach(fit));
+</script></body></html>`;
+}
+/** Opens the mail as sent, ready to print or save as a PDF. The tab is opened on the click itself so the browser allows it. */
+async function showOriginal(ids) {
+  const tab = window.open('', '_blank');
+  if (tab) tab.document.write('<p style="font:15px -apple-system,system-ui,sans-serif;color:#86868b;margin:40px">Fetching the original mail…</p>');
+  try {
+    const mails = await Promise.all(ids.map(original));
+    const url = URL.createObjectURL(new Blob([printPage(mails, { print: true })], { type: 'text/html' }));
+    if (tab) tab.location.replace(url); else window.open(url, '_blank');
+  } catch (e) {
+    tab?.close();
+    alert(`Could not fetch the original mail: ${e.message}`);
+  }
+}
+const mailFile = (vendor, at) => `${vendor.toLowerCase().replace(/\W+/g, '-')}-${at.slice(0, 10)}-${hm24(at).replace(':', '')}`;
+/** The original mails for the pack: each as an .eml, plus one page that prints them all. */
+async function originalFiles(items, onStep) {
+  const files = [];
+  const mails = [];
+  for (const { id, name } of items) {
+    onStep?.();
+    const m = await original(id);
+    mails.push(m);
+    files.push({ name: `receipts/${name}.eml`, data: m.eml });
+  }
+  if (mails.length) files.push({ name: 'receipts/print-these-receipts.html', data: printPage(mails) });
+  return files;
 }
 
 /* ---------- events ---------- */
@@ -801,8 +859,8 @@ document.addEventListener('click', async (e) => {
   if (sec) { section = sec.dataset.section; return renderTrips(); }
   const bills = t.closest('[data-bills]');
   if (bills) return openMonth(bills.dataset.bills);
-  const mp = t.closest('[data-mailpdf]');
-  if (mp) { const l = month.lines.find((x) => x.id === mp.dataset.mailpdf); return download(billFile(l), new Blob([mailPdf(l.copy)], { type: 'application/pdf' })); }
+  const orig = t.closest('[data-original]');
+  if (orig) return showOriginal([orig.dataset.original]);
   if (t.closest('#home')) return session.live ? renderTrips() : renderWelcome();
   const tripBtn = t.closest('[data-trip]');
   if (tripBtn) return openTrip(session.trips.find((x) => x.bookingId === tripBtn.dataset.trip));

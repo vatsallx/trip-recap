@@ -24,7 +24,7 @@ The Google sign-in client is in `web/config.js`. While the Google app is on "Tes
 
 ## Subscriptions
 
-The Subscriptions tab on the list page groups bills that come every month (a Google Play subscription receipt, a DigitalOcean invoice) by the month they were paid. Each bill is matched to its bank or card alert. Download all gives a zip with the invoice PDFs, a PDF copy of any receipt that only exists as a mail, and a CSV.
+The Subscriptions tab on the list page groups bills that come every month (a Google Play subscription receipt, a DigitalOcean invoice) by the month they were paid. Each bill is matched to its bank or card alert. Download all gives a zip with the invoice PDFs, the original mail for any receipt that only exists as a mail, and a CSV.
 
 ## Speed
 
@@ -37,3 +37,7 @@ The Subscriptions tab on the list page groups bills that come every month (a Goo
 ## Not missing a payment
 
 Every trip also lists bank mail in its dates that no parser reads. One that looks like a payment shows in Review with a link to Gmail, so a new kind of alert is flagged instead of dropped.
+
+## Only original documents
+
+Every PDF in a pack is the file attached to the mail, byte for byte. A receipt with no attached file (a cab receipt, an app-store receipt) is handed over as the original mail: the `.eml` in `receipts/`, and `print-these-receipts.html`, which shows each mail exactly as it was sent so it can be printed or saved as a PDF. The Receipt link on a row opens the same view. Nothing is retyped. Only the sample trip, which has no mail behind it, uses a rendered receipt.
