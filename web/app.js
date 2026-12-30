@@ -719,7 +719,15 @@ function receiptHtml(l) {
 <small>Rendered by Trip recap from the Uber receipt mail (Gmail message ${l.messageId}). ${r.layout === 'gst-inclusive' ? `Includes GST of ₹${r.gstIncluded}. The tax invoice is on the Uber trip page.` : 'Uber states this receipt is not a tax invoice but can be used for official reimbursement.'}</small></body></html>`;
 }
 function docsCell(l) {
-  if (l.kind === 'ride' && l.ride.fare) return mode === 'live' ? `<button class="link" type="button" data-original="${esc(l.messageId)}">Receipt</button>` : `<button class="link" type="button" data-receipt="${l.id}">Receipt</button>`;
+  if (l.kind === 'ride' && l.ride.fare) {
+    if (mode !== 'live') return `<button class="link" type="button" data-receipt="${l.id}">Receipt</button>`;
+    // The receipt mail has no attached file. Its own Download PDF button leads to the PDF on the sender's site.
+    const pdf = session.cache.get(l.messageId)?.pdfLink;
+    const hint = `Opens ${esc(l.vendor)}'s own PDF of this receipt. Sign in to ${esc(l.vendor)} if it asks.`;
+    return pdf
+      ? `<a href="${esc(pdf)}" target="_blank" rel="noopener" title="${hint}">Receipt</a>`
+      : `<button class="link" type="button" data-senderpdf="${esc(l.messageId)}" title="${hint}">Receipt</button>`;
+  }
   if (l.source !== 'mail') return sel.has(l.id) ? photoBtn(l) : '';
   const docs = l.documents.filter((d) => d.source === 'attachment');
   const main = ['tax-invoice', 'restaurant-tax-invoice', 'airline-gst-invoice', 'e-ticket', 'voucher'].map((t) => docs.find((d) => d.type === t)).find(Boolean) ?? docs[0];
@@ -797,10 +805,10 @@ const attr = (v) => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;');
  * one mail per sheet. Nothing is retyped: each body sits in its own frame, with scripts off.
  */
 function printPage(mails, { print = false } = {}) {
-  const sheet = (m) => `<section><header><h1>${esc(m.subject)}</h1><p><b>From</b> ${esc(m.from)}</p><p><b>To</b> ${esc(m.to)}</p><p><b>Date</b> ${esc(new Date(m.date).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'full', timeStyle: 'short' }))} IST</p></header>
+  const sheet = (m) => `<section><header><h1>${esc(m.subject)}</h1><p><b>From</b> ${esc(m.from)}</p><p><b>To</b> ${esc(m.to)}</p><p><b>Date</b> ${esc(new Date(m.date).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'full', timeStyle: 'short' }))} IST</p>${m.pdfLink ? `<p class="noprint"><a href="${attr(m.pdfLink)}" target="_blank" rel="noopener">Get the sender's own PDF of this receipt</a></p>` : ''}</header>
 <iframe sandbox="allow-same-origin" scrolling="no" srcdoc="${attr(m.html || `<pre style="font:13px/1.5 -apple-system,system-ui,sans-serif;white-space:pre-wrap;margin:0">${esc(m.text)}</pre>`)}"></iframe></section>`;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>${esc(mails.length === 1 ? mails[0].subject : `${mails.length} receipts`)}</title>
-<style>body{margin:0;font:13px/1.5 -apple-system,system-ui,sans-serif;color:#1d1d1f}section{max-width:760px;margin:0 auto;padding:24px;break-after:page}section:last-child{break-after:auto}header{border-bottom:1px solid #d2d2d7;padding-bottom:12px;margin-bottom:16px}h1{font-size:17px;margin:0 0 6px}header p{margin:0;color:#515154}header b{display:inline-block;width:44px;color:#86868b;font-weight:400}iframe{display:block;width:100%;border:0}@media print{section{padding:0}}</style></head>
+<style>body{margin:0;font:13px/1.5 -apple-system,system-ui,sans-serif;color:#1d1d1f}section{max-width:760px;margin:0 auto;padding:24px;break-after:page}section:last-child{break-after:auto}header{border-bottom:1px solid #d2d2d7;padding-bottom:12px;margin-bottom:16px}h1{font-size:17px;margin:0 0 6px}header p{margin:0;color:#515154}header b{display:inline-block;width:44px;color:#86868b;font-weight:400}iframe{display:block;width:100%;border:0}a{color:#0071e3}@media print{section{padding:0}.noprint{display:none}}</style></head>
 <body>${mails.map(sheet).join('\n')}
 <script>
 const frames = [...document.querySelectorAll('iframe')];
@@ -824,6 +832,21 @@ async function showOriginal(ids) {
   } catch (e) {
     tab?.close();
     alert(`Could not fetch the original mail: ${e.message}`);
+  }
+}
+/** A receipt read on an earlier visit: look in the original mail for the sender's PDF button, else show the mail itself. */
+async function openSenderPdf(id) {
+  const tab = window.open('', '_blank');
+  if (tab) tab.document.write('<p style="font:15px -apple-system,system-ui,sans-serif;color:#86868b;margin:40px">Finding the receipt…</p>');
+  try {
+    const m = await original(id);
+    const known = session.cache.get(id);
+    if (m.pdfLink && known) known.pdfLink = m.pdfLink;
+    const url = m.pdfLink ?? URL.createObjectURL(new Blob([printPage([m], { print: true })], { type: 'text/html' }));
+    if (tab) tab.location.replace(url); else window.open(url, '_blank');
+  } catch (e) {
+    tab?.close();
+    alert(`Could not fetch the receipt: ${e.message}`);
   }
 }
 const mailFile = (vendor, at) => `${vendor.toLowerCase().replace(/\W+/g, '-')}-${at.slice(0, 10)}-${hm24(at).replace(':', '')}`;
@@ -859,6 +882,8 @@ document.addEventListener('click', async (e) => {
   if (sec) { section = sec.dataset.section; return renderTrips(); }
   const bills = t.closest('[data-bills]');
   if (bills) return openMonth(bills.dataset.bills);
+  const sp = t.closest('[data-senderpdf]');
+  if (sp) return openSenderPdf(sp.dataset.senderpdf);
   const orig = t.closest('[data-original]');
   if (orig) return showOriginal([orig.dataset.original]);
   if (t.closest('#home')) return session.live ? renderTrips() : renderWelcome();

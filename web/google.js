@@ -163,7 +163,19 @@ export function htmlToText(html) {
   return lines.join('\n');
 }
 
-/** A Gmail API message -> { id, threadId, from, fromName, subject, date, attachments, body }. */
+/**
+ * The sender's own "Download PDF" button in a receipt mail, if it has one. Uber's receipts carry no attached file;
+ * the button leads to the PDF on Uber's site, behind the rider's Uber sign-in. Only an https link on uber.com is accepted.
+ */
+export function downloadLink(html) {
+  if (!html || typeof DOMParser === 'undefined') return null;
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const a = doc.querySelector('td.disclaimer-button > a[href]') ?? [...doc.querySelectorAll('a[href]')].find((x) => /^\s*Download PDF\s*$/i.test(x.textContent));
+  const href = a?.getAttribute('href') ?? '';
+  return /^https:\/\/([a-z0-9-]+\.)*uber\.com\//i.test(href) ? href : null;
+}
+
+/** A Gmail API message -> { id, threadId, from, fromName, subject, date, attachments, body, pdfLink? }. */
 function toMail(msg, attachmentIds) {
   const header = (name) => msg.payload.headers?.find((h) => h.name.toLowerCase() === name)?.value ?? '';
   const fromRaw = header('from');
@@ -190,6 +202,7 @@ function toMail(msg, attachmentIds) {
     date: new Date(Number(msg.internalDate)).toISOString(),
     attachments,
     body,
+    ...(/@uber\.com$/i.test(addr) && downloadLink(html) ? { pdfLink: downloadLink(html) } : {}),
   };
 }
 
@@ -294,7 +307,7 @@ export async function fetchOriginal(token, id) {
     else if (!part.filename && part.mimeType === 'text/plain' && part.body?.data) text += utf8(part.body.data);
     (part.parts ?? []).forEach(walk);
   })(full.payload);
-  return { id, eml: b64(raw.raw), html, text, from: header('from'), to: header('to'), subject: header('subject'), date: new Date(Number(full.internalDate)).toISOString() };
+  return { id, eml: b64(raw.raw), html, text, pdfLink: /@uber\.com>?\s*$/i.test(header('from')) ? downloadLink(html) : null, from: header('from'), to: header('to'), subject: header('subject'), date: new Date(Number(full.internalDate)).toISOString() };
 }
 
 export async function fetchAttachment(token, { messageId, attachmentId, filename, mimeType }) {

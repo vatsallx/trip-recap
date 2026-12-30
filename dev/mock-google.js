@@ -65,6 +65,8 @@ window.fetch = async (input, init) => {
           /hdfcbank/.test(m.from) && /UPI txn/.test(m.subject)
             ? { mimeType: 'text/html', filename: '', body: { data: b64url(`<html><body><table><tbody><tr><td><table><tbody><tr><td class="td esd-text">Dear Customer,<br><br>Greetings from HDFC Bank!<br><br>${m.body.replace(/^[\s\S]*?(Rs\.)/, '$1').replace(/\|/g, '').trim().replace(/\. ?UPI transaction/, '.<br><br>UPI transaction')}<br><br>If you did not authorize this transaction, please report it immediately.<br><br>Warm regards,<br>HDFC Bank</td></tr></tbody></table></td></tr></tbody></table></body></html>`) } }
             : { mimeType: 'text/plain', filename: '', body: { data: b64url(m.body) } },
+          // Uber receipts carry a Download PDF button, built the way the real mail builds it.
+          ...(/uber/.test(m.from) ? [{ mimeType: 'text/html', filename: '', body: { data: b64url(`<html><body><table><tr><td class="disclaimer-text">Download the receipt in a PDF format</td><td class="disclaimer-button"><a href="https://tracking.ibt.uber.com/tracking/1/click/STANDIN-${m.id}"><table><tr><td class="disclaimer-buttonText">Download PDF</td></tr></table></a></td></tr></table><p>${m.subject}</p></body></html>`) } }] : []),
           ...(m.attachments ?? []).map((name, i) => ({ mimeType: 'application/pdf', filename: name, body: { attachmentId: `att-${m.id}-${i}` } })),
         ],
       },
