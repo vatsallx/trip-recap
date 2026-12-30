@@ -21,3 +21,7 @@ Uber, Shoffr, Zomato, MakeMyTrip and IndiGo mails, and bank alerts from HDFC and
 ## Sign-in
 
 The Google sign-in client is in `web/config.js`. While the Google app is on "Testing", only people added as test users can sign in.
+
+## Subscriptions
+
+The Subscriptions tab on the list page groups bills that come every month (a Google Play subscription receipt, a DigitalOcean invoice) by the month they were paid. Each bill is matched to its bank or card alert. Download all gives a zip with the invoice PDFs, a PDF copy of any receipt that only exists as a mail, and a CSV.

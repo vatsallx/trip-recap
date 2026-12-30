@@ -1,4 +1,6 @@
 import { makeZip, download } from './zip.js';
+import { textPdf } from './pdf.js';
+import { findMonths, buildMonth } from './src/monthly.js';
 import { parseAll } from './src/parsers/index.js';
 import { buildTrip, findTrips, findDays, guessHome, travelDay } from './src/trip.js';
 import { addDays } from './src/util.js';
@@ -9,7 +11,18 @@ const $ = (id) => document.getElementById(id);
 const app = $('app');
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const ms = (iso) => new Date(iso).getTime();
-const hm = (iso) => iso.slice(11, 16);
+const hm24 = (iso) => iso.slice(11, 16);
+/** "4pm", "3:30pm": the time as people say it. */
+const hm = (iso) => {
+  const h = Number(iso.slice(11, 13));
+  const m = iso.slice(14, 16);
+  return `${h % 12 || 12}${m === '00' ? '' : `:${m}`}${h < 12 ? 'am' : 'pm'}`;
+};
+const SIGN = { INR: '₹', USD: '$' };
+/** Money in its own currency: ₹12,493.75 or $14.16. */
+const money = (n, cur = 'INR') => (cur === 'INR' ? rupee(n) : `${SIGN[cur] ?? `${cur} `}${Number(n).toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+/** Totals kept apart by currency: "₹12,493.75 + $14.16". */
+const sums = (totals, fmt = money) => Object.entries(totals).sort(([a], [b]) => (a === 'INR' ? -1 : b === 'INR' ? 1 : a.localeCompare(b))).map(([cur, n]) => fmt(n, cur)).join(' + ') || rupee(0);
 const rupee = (n, dp = 2) => `₹${Number(n).toLocaleString('en-IN', { minimumFractionDigits: dp, maximumFractionDigits: dp })}`;
 const rupee0 = (n) => rupee(Math.round(n), 0);
 const dur = (min) => (min >= 60 ? `${Math.floor(min / 60)} h ${min % 60 ? `${min % 60} min` : ''}`.trim() : `${min} min`);
@@ -30,7 +43,9 @@ const when = (iso, timeKnown = true) => `${Number(iso.slice(8, 10))} ${MONTHS[Nu
 
 const CLIENT_KEY = 'tripRecap.googleClientId';
 const savedClientId = () => localStorage.getItem(CLIENT_KEY) || GOOGLE_CLIENT_ID;
-const session = { token: null, attachmentIds: new Map(), cache: new Map(), baseMails: [], rideMails: [], trips: [], days: null, home: null, rideDays: new Set() };
+const session = { token: null, attachmentIds: new Map(), cache: new Map(), baseMails: [], rideMails: [], trips: [], days: null, home: null, rideDays: new Set(), billMails: [], months: null };
+let section = 'trips'; // 'trips' | 'bills' on the list page
+let month = null; // the month of bills that is open
 let screen = 'welcome';
 let showAll = false;
 const pick = { month: null, a: null, b: null, error: '' };
@@ -88,8 +103,21 @@ function renderTrips() {
     ...(session.days ?? []).map((d) => ({ at: `${d.from}T12:00:00+05:30`, html: `<li><button type="button" data-day-id="${esc(d.id)}"><span><span class="city">${esc(d.name ?? 'Day out')}</span><span class="when">${dateRange(d.from, d.to)}</span></span><span class="meta">${plural(d.rides, 'ride')}, ${rupee0(d.spend)}</span><span class="go" aria-hidden="true">›</span></button></li>` })),
   ].sort((a, b) => ms(b.at) - ms(a.at));
   const shown = showAll ? rows : rows.slice(0, SHOWN);
+  const seg = `<div class="tabs seg" role="tablist">${[['trips', 'Trips'], ['bills', 'Subscriptions']].map(([id, label]) => `<button role="tab" type="button" aria-selected="${section === id}" data-section="${id}">${label}</button>`).join('')}</div>`;
+  if (section === 'bills') {
+    const months = session.months ?? [];
+    document.title = 'Subscriptions | Trip recap';
+    app.innerHTML = `<section class="welcome trips-page">
+      <h1>Subscriptions</h1>
+      ${seg}
+      <p class="sub">${months.length ? 'Bills that come every month, grouped by the month you paid.' : session.months === null ? 'Looking through your mail…' : 'No monthly bills found in the last six months.'}</p>
+      <ul class="trips">${months.slice(0, SHOWN).map((m) => `<li><button type="button" data-bills="${m.month}"><span><span class="city">${MONTHS[Number(m.month.slice(5)) - 1]} ${m.month.slice(0, 4)}</span><span class="when">${esc(m.vendors.join(', '))}</span></span><span class="meta">${sums(m.totals, (n, cur) => (cur === 'INR' ? rupee0(n) : money(n, cur)))}</span><span class="go" aria-hidden="true">›</span></button></li>`).join('')}</ul>
+    </section>`;
+    return;
+  }
   app.innerHTML = `<section class="welcome trips-page">
     <h1>Your trips</h1>
+    ${seg}
     <p class="sub">${rows.length ? 'Flights and long cab days found in your mail.' : session.days === null ? 'Looking through your mail…' : 'No flight or long cab day found in your mail. Add a day to start from a date.'}</p>
     <ul class="trips">${shown.map((r) => r.html).join('')}</ul>
     <div class="list-foot">
@@ -192,6 +220,97 @@ async function scanRides() {
   }
   if (screen === 'trips') renderTrips();
   if (screen === 'picker') renderPicker();
+  scanBills(); // one scan at a time keeps well inside Google's per-minute limit
+}
+
+/** Reads six months of subscription receipts and hosting invoices. */
+async function scanBills() {
+  const token = session.token;
+  try {
+    const now = new Date().toISOString().slice(0, 10);
+    const mails = await google.fetchMails(token, google.billsQuery(addDays(now, -185), addDays(now, 2)), { attachmentIds: session.attachmentIds, cache: session.cache });
+    if (session.token !== token) return;
+    session.billMails = mails;
+    session.months = findMonths(parseAll(mails).parsed);
+  } catch (e) {
+    console.warn('Monthly bills not found:', e.message);
+    session.months = [];
+  }
+  if (screen === 'trips') renderTrips();
+}
+
+/** Opens one month of bills, reading the bank and card alerts around each so every bill finds its payment. */
+async function openMonth(key) {
+  const bills = parseAll(session.billMails).parsed.filter((p) => p.kind === 'bill' && p.at.slice(0, 7) === key);
+  const label = `${MONTHS[Number(key.slice(5)) - 1]} ${key.slice(0, 4)}`;
+  renderWelcome({ progress: `Reading ${label}…` });
+  try {
+    const days = [...new Set(bills.map((b) => b.at.slice(0, 10)))];
+    const opts = { attachmentIds: session.attachmentIds, cache: session.cache };
+    const alerts = (await Promise.all(days.map((d) => google.fetchMails(session.token, google.rangeQuery(addDays(d, -1), addDays(d, 3), google.BANK_SENDERS), opts)))).flat();
+    const mails = [...new Map([...session.billMails, ...alerts].map((m) => [m.id, m])).values()];
+    month = buildMonth({ parsed: parseAll(mails).parsed, month: key });
+    month.label = label;
+    sel = new Set(month.lines.map((l) => l.id));
+    showMonth();
+  } catch (e) {
+    console.error(e);
+    renderTrips();
+    app.querySelector('.sub').insertAdjacentHTML('afterend', `<p class="error" role="alert">Could not open ${esc(label)}: ${esc(e.message)}</p>`);
+  }
+}
+
+const BILL_STATUS = { matched: 'Matched', 'paid-foreign': 'In dollars', 'no-debit': 'No debit found' };
+const billFile = (l) => `${l.vendor.toLowerCase().replace(/\W+/g, '-')}-${l.at.slice(0, 10)}.pdf`;
+/** The mail, as a PDF: what you would get by printing it from Gmail. */
+const mailPdf = (c) => textPdf([
+  { text: c.subject, bold: true, size: 14 },
+  { text: `From: ${c.from}`, gap: 8 },
+  { text: `Date: ${new Date(c.date).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', dateStyle: 'long', timeStyle: 'short' })} IST` },
+  ...c.lines.map((text, i) => ({ text, gap: i ? 0 : 16 })),
+]);
+function showMonth() {
+  trip = null;
+  screen = 'month';
+  document.body.classList.add('fit');
+  document.title = `Subscriptions, ${month.label} | Trip recap`;
+  $('bar-right').innerHTML = '<button class="link" type="button" data-do="trips">All months</button><button class="link" type="button" data-do="disconnect">Disconnect</button>';
+  const on = month.lines.filter((l) => sel.has(l.id));
+  const totals = {};
+  for (const l of on) totals[l.currency] = (totals[l.currency] ?? 0) + l.amount;
+  const doc = (l) => (l.documents[0]
+    ? `<button class="link" type="button" data-att="${esc(`${l.messageId}|${l.documents[0].name}`)}">Invoice</button>`
+    : `<button class="link" type="button" data-mailpdf="${esc(l.id)}">Receipt</button>`);
+  app.innerHTML = `<section class="trip-head">
+      <div><h1>Subscriptions</h1><p class="dates">${esc(month.label)}</p></div>
+      <button class="btn quiet" type="button" data-do="pack">Download all</button>
+      <p class="total"><b>${sums(totals, (n, cur) => (cur === 'INR' ? rupee0(n) : money(n, cur)))}</b><span>${plural(on.length, 'bill')}</span></p>
+    </section>
+    <section class="panel"><div class="table-wrap"><table><thead><tr><th class="tick"><span class="sr">On the claim</span></th><th>Date</th><th>Bill</th><th class="num">Amount</th><th>Status</th><th>Receipt</th></tr></thead>
+    <tbody>${month.lines.map((l) => `<tr class="${sel.has(l.id) ? '' : 'off'}"><td class="tick"><label class="check"><input type="checkbox" data-tick="${esc(l.id)}" ${sel.has(l.id) ? 'checked' : ''} aria-label="${esc(l.vendor)}, ${money(l.amount, l.currency)}"><span></span></label></td>
+      <td class="when">${when(l.at, false)}<span class="time">${hm(l.at)}</span></td>
+      <td class="what" title="${esc(l.title)}">${esc(l.vendor)}<span class="detail">${esc(l.title === l.vendor ? l.detail : l.title.replace(`${l.vendor}, `, ''))}</span></td>
+      <td class="num">${money(l.amount, l.currency)}</td>
+      <td class="status ${l.state === 'no-debit' ? 'flag' : ''}" title="${esc(l.note ?? (l.bank ? `${l.bank.via === 'upi' ? 'UPI' : 'Card'} payment to ${l.bank.to}` : 'No bank or card alert for this amount'))}">${BILL_STATUS[l.state]}</td>
+      <td class="docs">${doc(l)}</td></tr>`).join('')}</tbody>
+    <tfoot><tr><td></td><td></td><td colspan="2" class="num">${sums(totals)}</td><td></td><td></td></tr></tfoot></table></div>
+    ${Object.keys(totals).some((c) => c !== 'INR') ? '<p class="note">Dollar bills are charged to your card in dollars. The rupee amount appears on the card statement.</p>' : ''}</section>`;
+}
+async function downloadMonth(button) {
+  const on = month.lines.filter((l) => sel.has(l.id));
+  const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
+  const files = [{ name: 'expenses.csv', data: [['date', 'time', 'vendor', 'description', 'currency', 'amount', 'paid_by', 'status', 'order'].join(','), ...on.map((l) => [l.at.slice(0, 10), hm24(l.at), l.vendor, l.title, l.currency, l.amount, l.bank ? `${l.bank.via === 'upi' ? 'UPI' : l.bank.instrument}` : l.method, BILL_STATUS[l.state], l.order].map(q).join(','))].join('\n') }];
+  try {
+    for (const [i, l] of on.entries()) {
+      button.textContent = `Fetching ${i + 1} of ${on.length}…`;
+      const ref = l.documents[0] && session.attachmentIds.get(`${l.messageId}|${l.documents[0].name}`);
+      if (ref) files.push({ name: l.documents[0].name, data: new Uint8Array(await (await google.fetchAttachment(session.token, ref)).arrayBuffer()) });
+      else if (l.copy) files.push({ name: billFile(l), data: mailPdf(l.copy) });
+    }
+  } finally {
+    button.textContent = 'Download all';
+  }
+  download(`subscriptions-${month.month}.zip`, makeZip(files));
 }
 
 async function openTrip(t) {
@@ -447,7 +566,22 @@ const STATUS = { matched: 'Matched', 'cash-via-upi': 'Matched', cash: 'Cash', 'n
 const statusOf = (l) => (l.state === 'document-pending' ? (l.bank ? 'Matched' : 'No debit found') : STATUS[l.state] ?? '');
 const pendingLabel = (l) => (l.pending.every((t) => /My Trips/.test(t)) ? 'Invoice on My Trips' : 'Invoice pending');
 const DOC_NAME = { 'tax-invoice': 'Tax invoice', 'restaurant-tax-invoice': 'Tax invoice', 'airline-gst-invoice': 'Tax invoice', 'e-ticket': 'E-ticket', voucher: 'Voucher' };
-const receiptName = (l) => `${l.vendor.toLowerCase()}-${l.at.slice(0, 10)}-${hm(l.at).replace(':', '')}.html`;
+const receiptName = (l, ext = 'html') => `${l.vendor.toLowerCase()}-${l.at.slice(0, 10)}-${hm24(l.at).replace(':', '')}.${ext}`;
+/** The cab receipt as a PDF, for expense systems that only take PDFs or images. */
+function receiptPdf(l) {
+  const r = l.ride;
+  return textPdf([
+    { text: `${l.vendor} receipt`, bold: true, size: 16 },
+    { text: `Requested ${when(r.at, false)} ${r.at.slice(0, 4)}, ${hm(r.at)} IST`, gap: 10 },
+    { text: `${r.product}, ${r.km} km, ${r.minutes} min, plate ${r.plate}, driver ${r.driver}` },
+    { text: `${hm(r.pickup.at)}   ${r.pickup.address}`, gap: 12 },
+    { text: `${hm(r.drop.at)}   ${r.drop.address}` },
+    ...r.fare.map((f, i) => ({ text: `${f.label}: ${f.amount < 0 ? '-' : ''}₹${Math.abs(f.amount).toFixed(2)}`, gap: i ? 0 : 12 })),
+    { text: `Total: ₹${l.paid.toFixed(2)}`, bold: true, gap: 6 },
+    { text: `Paid by ${r.payment.methods.join(', ')}` },
+    { text: `Made by Trip recap from the ${l.vendor} receipt mail (Gmail message ${l.messageId}). ${r.layout === 'gst-inclusive' ? `Includes GST of ₹${r.gstIncluded}. The tax invoice is on the trip page.` : 'The receipt states it is not a tax invoice but can be used for reimbursement.'}`, size: 8, gap: 18 },
+  ]);
+}
 function receiptHtml(l) {
   const r = l.ride;
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>Uber receipt ${r.at.slice(0, 16)}</title><style>body{font:15px/1.5 -apple-system,system-ui,sans-serif;max-width:560px;margin:40px auto;padding:0 20px;color:#111}h1{font-size:22px}table{width:100%;border-collapse:collapse;margin:14px 0}td{padding:6px 0;border-bottom:1px solid #ddd}td:last-child{text-align:right}small{color:#555}</style></head><body>
@@ -481,7 +615,7 @@ function renderExpenses() {
   const oneDay = new Set(rows.map((l) => travelDay(l.at))).size === 1; // a day trip: the time says more than the date
   $('panel-expenses').innerHTML = `<div class="table-wrap"><table class="${rows.length > 13 ? 'dense' : ''}"><thead><tr><th class="tick"><span class="sr">On the claim</span></th><th>${oneDay ? 'Time' : 'Date'}</th><th>Expense</th><th class="num">Amount</th><th>Status</th><th>Receipt</th></tr></thead>
   <tbody>${rows.map((l) => `<tr class="${on(l) ? '' : 'off'}"><td class="tick"><label class="check"><input type="checkbox" data-tick="${esc(l.id)}" ${on(l) ? 'checked' : ''} aria-label="${esc(name(l))}, ${rupee(amountOf(l))}"><span></span></label></td>
-    <td class="when">${oneDay ? (l.timeKnown === false ? '' : hm(l.at)) : when(l.at, false)}</td>
+    <td class="when">${oneDay ? '' : when(l.at, false)}${l.timeKnown === false ? '' : `<span class="time${oneDay ? ' solo' : ''}">${hm(l.at)}</span>`}</td>
     <td class="what" title="${esc(name(l))}">${esc(name(l))}<span class="detail">${esc(l.source === 'mail' ? `${l.vendor}${l.kind === 'ride' && l.ride.km != null ? `, ${l.ride.km} km` : ''}` : l.detail)}</span></td>
     <td class="num">${rupee(amountOf(l))}</td>
     <td class="status ${flagged(l) ? 'flag' : ''}">${photos.has(l.id) ? 'Photo added' : statusOf(l)}</td>
@@ -492,11 +626,11 @@ function renderExpenses() {
 function csv() {
   const q = (v) => `"${String(v ?? '').replace(/"/g, '""')}"`;
   const head = ['date', 'time', 'kind', 'vendor', 'description', 'paid_per_mail', 'bank_debit', 'claimed', 'status'];
-  return [head.join(','), ...active().map((l) => [l.at.slice(0, 10), l.timeKnown === false ? '' : hm(l.at), l.kind, l.vendor, `${l.title}${l.detail ? `. ${l.detail}` : ''}`, l.paid ?? '', l.bank?.amount ?? '', l.claimed ?? '', statusOf(l)].map(q).join(','))].join('\n');
+  return [head.join(','), ...active().map((l) => [l.at.slice(0, 10), l.timeKnown === false ? '' : hm24(l.at), l.kind, l.vendor, `${l.title}${l.detail ? `. ${l.detail}` : ''}`, l.paid ?? '', l.bank?.amount ?? '', l.claimed ?? '', statusOf(l)].map(q).join(','))].join('\n');
 }
 async function downloadPack(button) {
   const files = [{ name: 'expenses.csv', data: csv() }];
-  for (const l of active().filter((x) => x.kind === 'ride' && x.ride.fare)) files.push({ name: `receipts/${receiptName(l)}`, data: receiptHtml(l) });
+  for (const l of active().filter((x) => x.kind === 'ride' && x.ride.fare)) files.push({ name: `receipts/${receiptName(l, 'pdf')}`, data: receiptPdf(l) });
   for (const [id, f] of photos) files.push({ name: `photos/${id}-${f.name}`, data: new Uint8Array(await f.arrayBuffer()) });
   const docs = active().flatMap((l) => l.documents.filter((d) => d.source === 'attachment').map((d) => ({ l, d, key: `${d.messageId ?? l.messageId}|${d.name}` })));
   if (mode === 'live') {
@@ -523,13 +657,19 @@ document.addEventListener('click', async (e) => {
   const act = t.closest('[data-do]')?.dataset.do;
   if (act === 'connect') return connect();
   if (act === 'sample') return openSample();
-  if (act === 'trips') { pick.error = ''; return renderTrips(); }
+  if (act === 'trips') { pick.error = ''; month = null; return renderTrips(); }
   if (act === 'addday') { pick.a = pick.b = null; pick.error = ''; pick.month = null; return renderPicker(); }
   if (act === 'other') { showOther = true; return renderExpenses(); }
   if (act === 'earlier') { showAll = true; return renderTrips(); }
   if (act === 'openday' && pick.a) return openDay({ from: pick.a, to: pick.b ?? pick.a });
-  if (act === 'disconnect') { session.token = null; session.cache.clear(); session.days = null; session.rideDays = new Set(); session.home = null; showAll = false; return renderWelcome(); }
-  if (act === 'pack') return downloadPack(t.closest('[data-do]')).catch((err) => alert(err.message));
+  if (act === 'disconnect') { session.token = null; session.cache.clear(); session.days = null; session.rideDays = new Set(); session.home = null; session.months = null; session.billMails = []; section = 'trips'; month = null; showAll = false; return renderWelcome(); }
+  if (act === 'pack') return (screen === 'month' ? downloadMonth : downloadPack)(t.closest('[data-do]')).catch((err) => alert(err.message));
+  const sec = t.closest('[data-section]');
+  if (sec) { section = sec.dataset.section; return renderTrips(); }
+  const bills = t.closest('[data-bills]');
+  if (bills) return openMonth(bills.dataset.bills);
+  const mp = t.closest('[data-mailpdf]');
+  if (mp) { const l = month.lines.find((x) => x.id === mp.dataset.mailpdf); return download(billFile(l), new Blob([mailPdf(l.copy)], { type: 'application/pdf' })); }
   if (t.closest('#home')) return session.token ? renderTrips() : renderWelcome();
   const tripBtn = t.closest('[data-trip]');
   if (tripBtn) return openTrip(session.trips.find((x) => x.bookingId === tripBtn.dataset.trip));
@@ -537,8 +677,8 @@ document.addEventListener('click', async (e) => {
   if (dayBtn) return openDay(session.days.find((x) => x.id === dayBtn.dataset.dayId));
   const date = t.closest('[data-date]');
   if (date) return pickDate(date.dataset.date);
-  const month = t.closest('[data-month]');
-  if (month) return shiftMonth(Number(month.dataset.month));
+  const monthBtn = t.closest('[data-month]');
+  if (monthBtn) return shiftMonth(Number(monthBtn.dataset.month));
   const pg = t.closest('[data-day]');
   if (pg) { dayIx += Number(pg.dataset.day); return renderJourney(); }
   const tabBtn = t.closest('[data-tab]');
@@ -562,6 +702,7 @@ document.addEventListener('change', (e) => {
   const tick = e.target.closest('[data-tick]');
   if (tick) {
     if (tick.checked) sel.add(tick.dataset.tick); else sel.delete(tick.dataset.tick);
+    if (screen === 'month') { showMonth(); return document.querySelector(`[data-tick="${CSS.escape(tick.dataset.tick)}"]`)?.focus(); }
     const top = $('panel-expenses').scrollTop;
     refresh();
     $('panel-expenses').scrollTop = top;

@@ -117,15 +117,11 @@ export function guessHome(parsed) {
 
 /** Where a day of rides went: the far end of its longest ride that is not home. */
 function dayName(rides, home) {
-  for (const r of [...rides].sort((a, b) => (b.km ?? 0) - (a.km ?? 0))) {
-    for (const end of [r.drop.address, r.pickup.address]) {
-      if (AIRPORT.test(end) || (home && relate(end, home) !== 'far')) continue;
-      const town = townOf(end);
-      if (town && (!home || town !== townOf(home))) return town;
-      return placeLabel(end);
-    }
-  }
-  return null;
+  const ends = [...rides].sort((a, b) => (b.km ?? 0) - (a.km ?? 0)).flatMap((r) => [r.drop.address, r.pickup.address])
+    .filter((end) => !AIRPORT.test(end) && !(home && relate(end, home) !== 'far'));
+  // Another town beats another part of your own town.
+  const away = ends.map(townOf).find((town) => town && (!home || town !== townOf(home)));
+  return away ?? (ends[0] ? placeLabel(ends[0]) : null);
 }
 
 /**
@@ -385,7 +381,7 @@ export function buildTrip({ parsed, calendar = [], claimedReport = null, booking
   for (const l of lines) l.source = 'mail';
 
   /* bank tally */
-  const debits = parsed.filter((p) => p.kind === 'debit').map((d, i) => ({ id: `d-${i}`, ...d, lineId: null }));
+  const debits = parsed.filter((p) => p.kind === 'debit' && (p.currency ?? 'INR') === 'INR').map((d, i) => ({ id: `d-${i}`, ...d, lineId: null }));
   const dayOf = (iso) => iso.slice(0, 10);
   const tryMatch = (line, test) => {
     const pool = debits.filter((d) => !d.lineId && test(d)).sort((a, b) => Math.abs(a.amount - line.paid) - Math.abs(b.amount - line.paid) || Math.abs(ms(a.at) - ms(line.at)) - Math.abs(ms(b.at) - ms(line.at)));

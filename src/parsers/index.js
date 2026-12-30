@@ -5,6 +5,8 @@ import * as indigo from './indigo.js';
 import * as hdfc from './hdfc.js';
 import * as shoffr from './shoffr.js';
 import * as kotak from './kotak.js';
+import * as googleplay from './googleplay.js';
+import * as digitalocean from './digitalocean.js';
 
 const ROUTES = [
   [uber.matches, uber.parse],
@@ -22,6 +24,8 @@ const ROUTES = [
   [hdfc.matchesUpi, hdfc.parseUpi],
   [kotak.matchesCard, kotak.parseCard],
   [kotak.matchesUpi, kotak.parseUpi],
+  [googleplay.matches, googleplay.parse],
+  [digitalocean.matches, digitalocean.parse],
 ];
 
 /**

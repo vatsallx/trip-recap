@@ -29,6 +29,8 @@ export const bookingQuery = (from, to) => `from:noreply@makemytrip.com subject:"
 export const rangeQuery = (from, to, senders = SENDERS) => `${fromAny(senders)} ${subjectAny()} after:${day(from)} before:${day(to)}`;
 /** Every cab receipt in a date range: enough to spot day trips that have no flight. */
 export const ridesQuery = (from, to) => `from:noreply@uber.com subject:"trip with Uber" after:${day(from)} before:${day(to)}`;
+/** Bills that come every month: app-store subscription receipts and hosting invoices. */
+export const billsQuery = (from, to) => `{from:googleplay-noreply@google.com from:support@digitalocean.com} {subject:"Google Play Order Receipt" subject:"invoice is available"} after:${day(from)} before:${day(to)}`;
 /** Senders of bank and card alerts. */
 export const BANK_SENDERS = SENDERS.filter((s) => /hdfcbank|kotak/.test(s));
 export const TRAVEL_SENDERS = SENDERS.filter((s) => /makemytrip|goindigo/.test(s));

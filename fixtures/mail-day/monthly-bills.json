@@ -1,0 +1,76 @@
+[
+ {
+  "id": "billtest00000001",
+  "threadId": "billtest00000001",
+  "from": "support@digitalocean.com",
+  "fromName": "DigitalOcean Support",
+  "subject": "[DigitalOcean] Your 2026-10 invoice is available",
+  "date": "2026-11-01T10:01:10Z",
+  "attachments": [
+   "DigitalOcean Invoice 2026 Oct (00000000-000000000).pdf"
+  ],
+  "body": "Your 2026-10 invoice is now available\nThanks for using DigitalOcean!\n\nYour balance due was automatically charged to your Visa ending in 0000, so you don't need to do anything. Happy Coding!\n\nSummary for My Team\n\n Previous Balance: $0.00\n Usage charges for 2026-10: $12.00\n Subtotal: $12.00\n Tax (Taxes): $2.16\n Invoice Total: $14.16\n Amount paid: -$14.16\n Ending account balance: $0.00\n\nFor your convenience, a copy of your invoice PDF is attached."
+ },
+ {
+  "id": "billtest00000002",
+  "threadId": "billtestkotak",
+  "from": "creditcardalerts@kotak.bank.in",
+  "fromName": "Kotak Bank",
+  "subject": "Transaction successful on your Kotak Credit Card x0000",
+  "date": "2026-11-01T10:01:08Z",
+  "attachments": [],
+  "body": "| Transaction Successful. |\n| USD 14.16 spent at DIGITALOCEAN COM on 01/11/26 at 03:31:08 PM using your Kotak Credit Card x0000. Your available credit limit is INR 10,000.00. |"
+ },
+ {
+  "id": "billtest00000003",
+  "threadId": "billtest00000003",
+  "from": "googleplay-noreply@google.com",
+  "fromName": "Google Play",
+  "subject": "Your Google Play Order Receipt from Nov 6, 2026",
+  "date": "2026-11-06T17:16:00Z",
+  "attachments": [],
+  "body": "Google Play\n\nThank you\n\nYour subscription from Anthropic, PBC on Google Play has renewed. Manage\nyour subscriptions\n\nOrder number: GPA.0000-0000-0000-00000..1\nOrder date: Nov 6, 2026 10:45:27 PM GMT+5:30\nYour account: asha@example.com\n\nItem Price\n\nClaude Subscription (Claude by Anthropic) ₹12,493.75/month\n\nAuto-renewing subscription\n\nTotal: ₹12,493.75/month\n\n(Includes GST of ₹1,905.83)\n\nPayment method:\n\nUPI: Paytm\n\nBy subscribing, you authorize us to charge you the subscription cost (as\ndescribed above) automatically, charged to the payment method provided\nuntil canceled. Learn how to cancel. Keep this for your records.\n\nQuestions? Visit Anthropic, PBC.\n\n© 2026 Google | All Rights Reserved."
+ },
+ {
+  "id": "billtest00000004",
+  "threadId": "billtesthdfc",
+  "from": "alerts@hdfcbank.bank.in",
+  "fromName": "HDFC Bank InstaAlerts",
+  "subject": "❗  You have done a UPI txn. Check details!",
+  "date": "2026-11-06T17:14:39Z",
+  "attachments": [],
+  "body": " HDFC BANK\n\n| |\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n\n| |\n\n| |\n\n| |\n| |\n| Dear Customer, Greetings from HDFC Bank! Rs.12493.75 is debited from your account ending 0000 towards VPA *********1.bd@axisbank (Google Play) on 06-11-26. UPI transaction reference no.: 000000000001."
+ },
+ {
+  "id": "billtest00000005",
+  "threadId": "billtest00000005",
+  "from": "support@digitalocean.com",
+  "fromName": "DigitalOcean Support",
+  "subject": "[DigitalOcean] Your 2026-11 invoice is available",
+  "date": "2026-12-01T09:21:41Z",
+  "attachments": [
+   "DigitalOcean Invoice 2026 Nov (00000000-000000000).pdf"
+  ],
+  "body": "Your 2026-11 invoice is now available\nThanks for using DigitalOcean!\n\nYour balance due was automatically charged to your Visa ending in 0000, so you don't need to do anything. Happy Coding!\n\nSummary for My Team\n\n Previous Balance: $0.00\n Usage charges for 2026-11: $12.00\n Subtotal: $12.00\n Tax (Taxes): $2.16\n Invoice Total: $14.16\n Amount paid: -$14.16\n Ending account balance: $0.00\n\nFor your convenience, a copy of your invoice PDF is attached."
+ },
+ {
+  "id": "billtest00000006",
+  "threadId": "billtestkotak",
+  "from": "creditcardalerts@kotak.bank.in",
+  "fromName": "Kotak Bank",
+  "subject": "Transaction successful on your Kotak Credit Card x0000",
+  "date": "2026-12-01T09:21:39Z",
+  "attachments": [],
+  "body": "| Transaction Successful. |\n| USD 14.16 spent at DIGITALOCEAN COM on 01/12/26 at 02:51:38 PM using your Kotak Credit Card x0000. Your available credit limit is INR 10,000.00. |"
+ },
+ {
+  "id": "billtest00000007",
+  "threadId": "billtest00000007",
+  "from": "googleplay-noreply@google.com",
+  "fromName": "Google Play",
+  "subject": "Your Google Play Order Receipt from Dec 6, 2026",
+  "date": "2026-12-06T17:15:30Z",
+  "attachments": [],
+  "body": "Google Play\n\nThank you\n\nYour subscription from Anthropic, PBC on Google Play has renewed. Manage\nyour subscriptions\n\nOrder number: GPA.0000-0000-0000-00000..2\nOrder date: Dec 6, 2026 10:45:27 PM GMT+5:30\nYour account: asha@example.com\n\nItem Price\n\nClaude Subscription (Claude by Anthropic) ₹12,493.75/month\n\nAuto-renewing subscription\n\nTotal: ₹12,493.75/month\n\n(Includes GST of ₹1,905.83)\n\nPayment method:\n\nUPI: Paytm\n\nBy subscribing, you authorize us to charge you the subscription cost (as\ndescribed above) automatically, charged to the payment method provided\nuntil canceled. Learn how to cancel. Keep this for your records.\n\nQuestions? Visit Anthropic, PBC.\n\n© 2026 Google | All Rights Reserved."
+ }
+]

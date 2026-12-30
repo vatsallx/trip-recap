@@ -27,7 +27,7 @@ jobs:
           npm run build
           mkdir -p _site/src
           cp web/* _site/
-          cp -r src/parsers src/trip.js src/util.js _site/src/
+          cp -r src/parsers src/trip.js src/monthly.js src/util.js _site/src/
       - uses: actions/upload-pages-artifact@v3
         with:
           path: _site
