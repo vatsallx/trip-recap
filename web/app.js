@@ -750,9 +750,10 @@ const ICON = {
   hotel: svg('<path d="M2 4v16"/><path d="M2 8h18a2 2 0 0 1 2 2v10"/><path d="M2 17h20"/><path d="M6 8v9"/>'),
   other: svg('<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M2 10h20"/>'),
 };
-/** Who was paid comes first; the route, restaurant or hotel follows in grey. */
-const rest = (l) => (l.source === 'mail' && l.title !== l.vendor ? `${l.title}${l.kind === 'ride' && l.ride.km != null ? `, ${l.ride.km} km` : ''}` : l.detail ?? '');
-const said = (l) => [l.vendor, rest(l)].filter(Boolean).join(', ');
+/** Two fixed columns: how it was paid for (Uber, Zomato, UPI, Card), then the route, restaurant or shop. */
+const who = (l) => (l.source === 'bank' ? (l.bank.via === 'card' ? 'Card' : 'UPI') : l.vendor);
+const rest = (l) => (l.source === 'bank' ? l.title : l.source === 'mail' && l.title !== l.vendor ? `${l.title}${l.kind === 'ride' && l.ride.km != null ? `, ${l.ride.km} km` : ''}` : l.detail ?? '');
+const said = (l) => [who(l), rest(l)].filter(Boolean).join(', ');
 function renderExpenses() {
   const on = (l) => sel.has(l.id);
   // Bank payments that look unrelated (a card bill, an app store) stay folded into one row until asked for.
@@ -761,14 +762,14 @@ function renderExpenses() {
   const flagged = (l) => on(l) && (['amounts-differ', 'bank-only', 'not-in-mail', 'no-debit'].includes(l.state) || (l.state === 'document-pending' && !l.bank)) && !photos.has(l.id);
   const name = (l) => (l.source === 'report' ? l.vendor : l.title);
   const oneDay = new Set(rows.map((l) => travelDay(l.at))).size === 1; // a day trip: the time says more than the date
-  $('panel-expenses').innerHTML = `<div class="table-wrap"><table class="${rows.length > 13 ? 'dense' : ''}"><thead><tr><th class="tick"><span class="sr">On the claim</span></th><th>${oneDay ? 'Time' : 'Date'}</th><th>Expense</th><th class="num">Amount</th><th>Status</th><th>Receipt</th></tr></thead>
+  $('panel-expenses').innerHTML = `<div class="table-wrap"><table class="${rows.length > 13 ? 'dense' : ''}"><thead><tr><th class="tick"><span class="sr">On the claim</span></th><th>${oneDay ? 'Time' : 'Date'}</th><th class="what">Expense</th><th class="num">Amount</th><th>Status</th><th>Receipt</th></tr></thead>
   <tbody>${rows.map((l) => `<tr class="${on(l) ? '' : 'off'}"><td class="tick"><label class="check"><input type="checkbox" data-tick="${esc(l.id)}" ${on(l) ? 'checked' : ''} aria-label="${esc(name(l))}, ${rupee(amountOf(l))}"><span></span></label></td>
     <td class="when">${oneDay ? '' : when(l.at, false)}${l.timeKnown === false ? '' : `<span class="time${oneDay ? ' solo' : ''}">${hm(l.at)}</span>`}</td>
-    <td class="what${l.source === 'mail' && l.title !== l.vendor ? ' known' : ''}" title="${esc(said(l))}">${ICON[l.kind] ?? ICON.other}<span class="who">${esc(l.vendor)}</span><span class="detail">${esc(rest(l))}</span></td>
+    <td class="what${l.source === 'report' ? '' : ' known'}" title="${esc(said(l))}"><div class="cell">${ICON[l.kind] ?? ICON.other}<span class="who">${esc(who(l))}</span><span class="detail">${esc(rest(l))}</span></div></td>
     <td class="num">${rupee(amountOf(l))}</td>
     <td class="status ${flagged(l) ? 'flag' : ''}">${photos.has(l.id) ? 'Photo added' : statusOf(l)}</td>
     <td class="docs">${docsCell(l)}</td></tr>`).join('')}${folded.length ? `<tr class="off more"><td></td><td></td><td colspan="4"><button class="link" type="button" data-do="other">${plural(folded.length, 'other bank payment')} on these days</button></td></tr>` : ''}</tbody>
-  <tfoot><tr><td></td><td></td><td>Total</td><td class="num">${rupee(active().reduce((t, l) => t + amountOf(l), 0))}</td><td></td><td class="docs"><button class="btn quiet" type="button" data-do="pack">Download all</button></td></tr></tfoot></table></div>`;
+  <tfoot><tr><td></td><td></td><td class="what">Total</td><td class="num">${rupee(active().reduce((t, l) => t + amountOf(l), 0))}</td><td></td><td class="docs"><button class="btn quiet" type="button" data-do="pack">Download all</button></td></tr></tfoot></table></div>`;
 }
 
 function csv() {

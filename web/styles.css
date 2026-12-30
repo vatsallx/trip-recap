@@ -177,11 +177,13 @@ td.when .time { margin-left: 7px; font-size: 13px; }
 td.when .time.solo { margin-left: 0; font-size: inherit; }
 .panel > .note { margin-top: 14px; }
 td .detail { margin-left: 10px; font-size: 13px; }
-/* expense rows: a picture for the kind, who was paid, then the route or place */
-.ico { width: 16px; height: 16px; margin-right: 10px; vertical-align: -3px; fill: none; stroke: var(--grey); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
-td .who { display: inline-block; min-width: 82px; }
-td .who + .detail { margin-left: 12px; font-size: inherit; color: #6e6e73; }
-tr.off .who + .detail { color: var(--grey); }
+/* expense rows: a picture for the kind, how it was paid for, then the route or place, each in its own column */
+.cell { display: flex; align-items: center; min-width: 0; }
+.ico { flex: none; width: 16px; height: 16px; margin-right: 10px; fill: none; stroke: var(--grey); stroke-width: 1.6; stroke-linecap: round; stroke-linejoin: round; }
+.cell .who { flex: none; width: 100px; padding-right: 12px; overflow: hidden; text-overflow: ellipsis; }
+.cell .detail { flex: 1; min-width: 0; margin: 0; font-size: inherit; color: #6e6e73; overflow: hidden; text-overflow: ellipsis; }
+tr.off .cell .detail { color: var(--grey); }
+th.what, tfoot td.what { padding-left: 42px; }
 td.status, td.docs { font-size: 13px; }
 td.status.flag { color: var(--blue); }
 td.docs > * + * { margin-left: 10px; }
@@ -190,9 +192,9 @@ tfoot td { position: sticky; bottom: 0; background: #fff; border-bottom: 0; box-
 tfoot .btn { font-weight: 400; }
 label.link input { display: none; }
 @media (max-width: 800px) {
-  td .detail:not(.who + .detail), td.docs .pending { display: none; }
-  td .who { min-width: 0; }
+  td .detail:not(.cell .detail), td.docs .pending { display: none; }
   th + th, td + td { padding-left: 12px; }
+  th.what, tfoot td.what { padding-left: 38px; }
 }
 
 /* a phone, or a very short window, scrolls as a page instead */
@@ -214,9 +216,10 @@ label.link input { display: none; }
   th:nth-child(2), td:nth-child(2), th:nth-child(5), td:nth-child(5) { display: none; }
   tr.more td:nth-child(3) { display: table-cell; }
   /* the picture says cab or meal, so a phone gives the room to the route or the place */
-  td .who { display: inline; }
-  td.known .who, td.what:not(.known) .who + .detail { display: none; }
-  td.known .who + .detail { margin-left: 0; color: inherit; }
+  td.known .who, td.what:not(.known) .cell .detail { display: none; }
+  td.what:not(.known) .who { flex: 1; width: auto; }
+  td.known .cell .detail { color: inherit; }
+  th.what, tfoot td.what { padding-left: 36px; }
   th + th, td + td { padding-left: 10px; }
   th, tfoot td { position: static; }
   .month { width: 100%; max-width: 308px; }
