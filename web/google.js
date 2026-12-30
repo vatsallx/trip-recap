@@ -33,6 +33,8 @@ export const ridesQuery = (from, to) => `from:noreply@uber.com subject:"trip wit
 export const billsQuery = (from, to) => `{from:googleplay-noreply@google.com from:support@digitalocean.com} {subject:"Google Play Order Receipt" subject:"invoice is available"} after:${day(from)} before:${day(to)}`;
 /** Senders of bank and card alerts. */
 export const BANK_SENDERS = SENDERS.filter((s) => /hdfcbank|kotak/.test(s));
+/** Mail from the banks in a date range that no parser reads: the safety net for a kind of alert this tool has not met. */
+export const strayQuery = (from, to) => `${fromAny(BANK_SENDERS)} -${subjectAny()} after:${day(from)} before:${day(to)}`;
 export const TRAVEL_SENDERS = SENDERS.filter((s) => /makemytrip|goindigo/.test(s));
 
 let gisLoading;
@@ -69,7 +71,8 @@ export async function signIn(clientId) {
 
 // Google allows a fixed number of mail reads per minute. Requests leave at a steady pace well under it,
 // and one that is still turned away for going too fast waits and tries again instead of failing the trip.
-const PACE_MS = 50; // 20 a second, about 6,000 of the 15,000 units a minute Gmail allows
+const PACE_MS = 25; // 40 a second, about 12,000 of the 15,000 units a minute Gmail allows
+const LANES = 12; // requests in the air at once, across everything the page is reading
 const WAITS = [2, 5, 10, 20, 30, 30]; // seconds
 const sleep = (msec) => new Promise((r) => setTimeout(r, msec));
 let nextSlot = 0;
@@ -77,19 +80,36 @@ let pausedUntil = 0;
 const throttle = { onWait: null };
 /** Called with the seconds left whenever Google asks us to slow down, and with 0 when reading resumes. */
 export const onWait = (fn) => { throttle.onWait = fn; };
-async function turn() {
+let flying = 0;
+const waiting = []; // requests queued for a lane
+// `urgent` may be a function, asked when a lane frees up: reading done in advance becomes urgent the moment the user clicks on it.
+const isUrgent = (u) => (typeof u === 'function' ? u() : u);
+async function turn(urgent) {
+  if (flying >= LANES) await new Promise((resume) => waiting.push({ resume, urgent }));
+  else flying++;
   const at = Math.max(Date.now(), nextSlot, pausedUntil);
   nextSlot = at + PACE_MS;
   if (at > Date.now()) await sleep(at - Date.now());
 }
+const land = () => {
+  if (!waiting.length) { flying--; return; }
+  const i = waiting.findIndex((w) => isUrgent(w.urgent)); // what the user is waiting on goes first
+  waiting.splice(Math.max(i, 0), 1)[0].resume();
+};
 const tooFast = (status, detail) => status === 429 || (status === 403 && /quota|rate ?limit/i.test(`${detail.error?.status} ${detail.error?.message} ${JSON.stringify(detail.error?.errors ?? '')}`));
 
-async function api(token, url) {
+/** token: the access token, or a function that returns one (asked only when a request really has to go to Google). */
+async function api(token, url, urgent = true) {
+  let renewed = false;
   for (let attempt = 0; ; attempt++) {
-    await turn();
-    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    const bearer = typeof token === 'function' ? await token(false) : token;
+    await turn(urgent);
+    let res;
+    try { res = await fetch(url, { headers: { Authorization: `Bearer ${bearer}` } }); } finally { land(); }
     if (res.ok) return res.json();
     const detail = await res.json().catch(() => ({}));
+    // The hour-long token ran out: ask for a new one once and carry on.
+    if (res.status === 401 && typeof token === 'function' && !renewed) { renewed = true; await token(true); attempt--; continue; }
     if (tooFast(res.status, detail) && attempt < WAITS.length) {
       const secs = Number(res.headers.get('retry-after')) || WAITS[attempt];
       pausedUntil = Math.max(pausedUntil, Date.now() + secs * 1000); // everything in flight waits, not just this request
@@ -174,33 +194,93 @@ function toMail(msg, attachmentIds) {
  * Lists by MESSAGE, never by thread, then reads each one in full.
  * Uber reuses subject lines, so one Gmail thread can hold several receipts.
  */
-export async function fetchMails(token, query, { attachmentIds, onProgress, cache } = {}) {
+/**
+ * The ids a search returns. `settled` says the date range is over, so no new mail can join it:
+ * a settled search that was run before is answered from this browser without asking Google.
+ */
+async function listIds(token, query, { store, settled, urgent }) {
+  const key = `q:${query}`;
+  if (settled && store) {
+    const known = await store.get(key);
+    if (known) return known;
+  }
   const ids = [];
   let pageToken = '';
   do {
-    const page = await api(token, `${GMAIL}/messages?maxResults=500&q=${encodeURIComponent(query)}${pageToken ? `&pageToken=${pageToken}` : ''}`);
+    const page = await api(token, `${GMAIL}/messages?maxResults=500&q=${encodeURIComponent(query)}${pageToken ? `&pageToken=${pageToken}` : ''}`, urgent);
     ids.push(...(page.messages ?? []).map((m) => m.id));
     pageToken = page.nextPageToken ?? '';
   } while (pageToken);
-
-  // A mail already read in this session is not fetched again.
-  const mails = ids.filter((id) => cache?.has(id)).map((id) => cache.get(id));
-  const queue = ids.filter((id) => !cache?.has(id));
-  const total = queue.length;
-  let done = 0;
-  await Promise.all(Array.from({ length: 12 }, async () => {
-    while (queue.length) {
-      const id = queue.shift();
-      const mail = toMail(await api(token, `${GMAIL}/messages/${id}?format=full`), attachmentIds ?? new Map());
-      cache?.set(id, mail);
-      mails.push(mail);
-      onProgress?.(++done, total);
-    }
-  }));
-  return mails;
+  if (settled) store?.set(key, ids);
+  return ids;
 }
 
-export async function fetchAttachment(token, { messageId, attachmentId, mimeType }) {
+/**
+ * Lists by MESSAGE, never by thread, then reads each one in full.
+ * Uber reuses subject lines, so one Gmail thread can hold several receipts.
+ * A mail never changes once delivered, so one read before (this session, or an earlier visit) is not read again.
+ */
+/** Mails read on an earlier visit, by id: id -> mail for the ones this browser still has. */
+export async function recall(ids, { attachmentIds = new Map(), cache, store } = {}) {
+  const unknown = ids.filter((id) => !cache?.has(id));
+  const kept = store && unknown.length ? await store.getMany(unknown.map((id) => `m:${id}`)) : new Map();
+  for (const id of unknown) {
+    const rec = kept.get(`m:${id}`);
+    if (!rec) continue;
+    cache?.set(id, rec.mail);
+    // Attachment handles from an earlier visit may have lapsed, so only the file name is kept; the handle is asked for again on download.
+    for (const a of rec.files) if (!attachmentIds.has(`${id}|${a.filename}`)) attachmentIds.set(`${id}|${a.filename}`, { messageId: id, filename: a.filename, mimeType: a.mimeType });
+  }
+  return new Map(ids.map((id) => [id, cache?.get(id) ?? kept.get(`m:${id}`)?.mail]));
+}
+
+/** background: true marks reading done ahead of time, which waits behind anything the user asked for. A { urgent } object can change its mind later. */
+const urgency = (background) => (background && typeof background === 'object' ? () => background.urgent : !background);
+export async function fetchMails(token, query, { attachmentIds = new Map(), onProgress, cache, store, settled = false, background = false } = {}) {
+  const urgent = urgency(background);
+  const ids = await listIds(token, query, { store, settled, urgent });
+  const have = await recall(ids, { attachmentIds, cache, store });
+  const queue = ids.filter((id) => !have.get(id));
+  const total = queue.length;
+  let done = 0;
+  const fresh = [];
+  await Promise.all(queue.map(async (id) => {
+    const mail = toMail(await api(token, `${GMAIL}/messages/${id}?format=full`, urgent), attachmentIds);
+    cache?.set(id, mail);
+    have.set(id, mail);
+    fresh.push([`m:${id}`, { mail, files: mail.attachments.map((filename) => ({ filename, mimeType: attachmentIds.get(`${id}|${filename}`)?.mimeType })) }]);
+    onProgress?.(++done, total);
+  }));
+  if (fresh.length) store?.setMany(fresh);
+  return ids.map((id) => have.get(id));
+}
+
+/** Bank mails in a search that look like a payment but that no parser reads. Only the subject and first line are fetched. */
+export async function fetchStrays(token, query, { store, settled = false, background = false } = {}) {
+  const urgent = urgency(background);
+  const ids = (await listIds(token, query, { store, settled, urgent })).slice(0, 40);
+  const kept = store ? await store.getMany(ids.map((id) => `s:${id}`)) : new Map();
+  const fresh = [];
+  const out = await Promise.all(ids.map(async (id) => {
+    if (kept.has(`s:${id}`)) return kept.get(`s:${id}`);
+    const msg = await api(token, `${GMAIL}/messages/${id}?format=metadata&metadataHeaders=Subject`, urgent);
+    const s = { id, subject: msg.payload?.headers?.find((h) => h.name.toLowerCase() === 'subject')?.value ?? '', snippet: msg.snippet ?? '', date: new Date(Number(msg.internalDate)).toISOString() };
+    fresh.push([`s:${id}`, s]);
+    return s;
+  }));
+  if (fresh.length) store?.setMany(fresh);
+  // Money leaving the account, said the way banks say it. Statements, OTPs and offers are not payments.
+  return out.filter((s) => /\b(debited|spent|withdrawn|paid|purchase|payment of)\b/i.test(`${s.subject} ${s.snippet}`) && /(?:rs\.?|inr|₹|usd)\s?[\d,]+/i.test(`${s.subject} ${s.snippet}`) && !/\b(otp|one time password|statement|credited to your|will be debited|due)\b/i.test(`${s.subject} ${s.snippet}`));
+}
+
+export async function fetchAttachment(token, { messageId, attachmentId, filename, mimeType }) {
+  if (!attachmentId) {
+    // Known from an earlier visit by file name only: ask for the mail's current handle.
+    const refs = new Map();
+    toMail(await api(token, `${GMAIL}/messages/${messageId}?format=full`), refs);
+    ({ attachmentId, mimeType } = refs.get(`${messageId}|${filename}`) ?? {});
+    if (!attachmentId) throw new Error(`${filename} is no longer attached to that mail.`);
+  }
   const part = await api(token, `${GMAIL}/messages/${messageId}/attachments/${attachmentId}`);
   return new Blob([b64(part.data)], { type: mimeType || 'application/octet-stream' });
 }

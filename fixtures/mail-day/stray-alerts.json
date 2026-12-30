@@ -1,0 +1,32 @@
+[
+ {
+  "id": "straytest0000001",
+  "threadId": "straytest0000001",
+  "from": "alerts@hdfcbank.bank.in",
+  "fromName": "HDFC Bank InstaAlerts",
+  "subject": "Alert : Update on your HDFC Bank Debit Card",
+  "date": "2026-11-12T08:05:00Z",
+  "attachments": [],
+  "body": "Dear Customer, Rs.650.00 has been debited from your HDFC Bank Debit Card ending 0000 at CAMPUS CANTEEN on 12-11-26. Not you? Call the bank."
+ },
+ {
+  "id": "straytest0000002",
+  "threadId": "straytest0000002",
+  "from": "alerts@hdfcbank.bank.in",
+  "fromName": "HDFC Bank InstaAlerts",
+  "subject": "Your HDFC Bank account statement is ready",
+  "date": "2026-11-12T09:00:00Z",
+  "attachments": [],
+  "body": "Dear Customer, your statement for October is ready. Total debited Rs.10,000.00 this month. View it in NetBanking."
+ },
+ {
+  "id": "straytest0000003",
+  "threadId": "straytest0000003",
+  "from": "alerts@hdfcbank.bank.in",
+  "fromName": "HDFC Bank InstaAlerts",
+  "subject": "A festive offer for you",
+  "date": "2026-11-12T10:00:00Z",
+  "attachments": [],
+  "body": "Dear Customer, get 10% off on travel bookings this week with your card."
+ }
+]

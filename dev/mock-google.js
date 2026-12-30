@@ -8,7 +8,10 @@ const b64url = (text) => {
   return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 };
 const istDay = (iso) => new Date(new Date(iso).getTime() + 5.5 * 3600e3).toISOString().slice(0, 10);
-function search(q) {
+function search(full) {
+  // "-{subject:...}" means none of these subjects.
+  const none = [...(full.match(/-\{([^}]*)\}/)?.[1] ?? '').matchAll(/subject:"([^"]+)"/g)].map((m) => m[1].toLowerCase());
+  const q = full.replace(/-\{[^}]*\}/, '');
   const froms = [...q.matchAll(/from:(\S+?)[\s}]/g)].map((m) => m[1].toLowerCase());
   const subjects = [...q.matchAll(/subject:"([^"]+)"/g)].map((m) => m[1].toLowerCase());
   const after = q.match(/after:(\S+)/)?.[1].replaceAll('/', '-');
@@ -17,6 +20,7 @@ function search(q) {
     const d = istDay(m.date);
     return (!froms.length || froms.includes(m.from.toLowerCase()))
       && (!subjects.length || subjects.some((s) => m.subject.toLowerCase().includes(s)))
+      && !none.some((s) => m.subject.toLowerCase().includes(s))
       && (!after || d >= after) && (!before || d < before);
   });
 }
@@ -26,7 +30,7 @@ const log = (window.__mockLog = { lists: [], gets: 0, attachments: 0 });
 window.fetch = async (input, init) => {
   const url = new URL(typeof input === 'string' ? input : input.url, location.href);
   if (url.hostname === 'gmail.googleapis.com') {
-    await new Promise((r) => setTimeout(r, 15));
+    await new Promise((r) => setTimeout(r, window.__mockDelay ?? 15)); // set window.__mockDelay = 180 to feel like the real network
     // window.__mockLimit = n turns the next n mail requests away the way Google does when read too fast.
     if (window.__mockLimit > 0) {
       window.__mockLimit--;
@@ -42,6 +46,10 @@ window.fetch = async (input, init) => {
     const att = tail.match(/^messages\/([^/]+)\/attachments\//);
     if (att) { log.attachments++; return json({ data: b64url('%PDF-1.4 stand-in file') }); }
     const m = mails.find((x) => x.id === tail.split('/')[1]);
+    if (url.searchParams.get('format') === 'metadata') {
+      log.peeks = (log.peeks ?? 0) + 1;
+      return json({ id: m.id, internalDate: String(new Date(m.date).getTime()), snippet: m.body.replace(/[|\s]+/g, ' ').trim().slice(0, 200), payload: { headers: [{ name: 'Subject', value: m.subject }] } });
+    }
     log.gets++;
     return json({
       id: m.id, threadId: m.threadId, internalDate: String(new Date(m.date).getTime()),

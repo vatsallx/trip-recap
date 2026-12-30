@@ -5,6 +5,7 @@ import { parseAll } from './src/parsers/index.js';
 import { buildTrip, findTrips, findDays, guessHome, travelDay } from './src/trip.js';
 import { addDays } from './src/util.js';
 import * as google from './google.js';
+import * as store from './store.js';
 import { GOOGLE_CLIENT_ID } from './config.js';
 
 const $ = (id) => document.getElementById(id);
@@ -43,7 +44,7 @@ const when = (iso, timeKnown = true) => `${Number(iso.slice(8, 10))} ${MONTHS[Nu
 
 const CLIENT_KEY = 'tripRecap.googleClientId';
 const savedClientId = () => localStorage.getItem(CLIENT_KEY) || GOOGLE_CLIENT_ID;
-const session = { token: null, attachmentIds: new Map(), cache: new Map(), baseMails: [], rideMails: [], trips: [], days: null, home: null, rideDays: new Set(), billMails: [], months: null };
+const session = { token: null, attachmentIds: new Map(), cache: new Map(), baseMails: [], rideMails: [], trips: [], days: null, home: null, rideDays: new Set(), billMails: [], months: null, live: false, expires: 0, gen: 0 };
 let section = 'trips'; // 'trips' | 'bills' on the list page
 let month = null; // the month of bills that is open
 let screen = 'welcome';
@@ -82,7 +83,7 @@ function renderWelcome({ setup = false, error = '', progress = '' } = {}) {
       </ol>
       <form data-form="client"><input name="id" aria-label="Google OAuth client ID" placeholder="1234567890-abc.apps.googleusercontent.com" value="${esc(savedClientId() ?? '')}" required><button class="btn quiet" type="submit">Save and connect</button></form>
     </div>` : ''}
-    <p class="fine">Read-only access. Your mail is read in this browser and is not sent to any server.</p>
+    <p class="fine">Read-only access. Your mail is read in this browser, remembered only on this device, and never sent to a server. Disconnect forgets it.</p>
   </section>`;
 }
 const progressNote = (text) => {
@@ -97,7 +98,7 @@ function renderTrips() {
   screen = 'trips';
   document.body.classList.remove('fit');
   document.title = 'Your trips | Trip recap';
-  $('bar-right').innerHTML = '<button class="link" type="button" data-do="disconnect">Disconnect</button>';
+  $('bar-right').innerHTML = '<button class="link" type="button" data-do="connect">Refresh</button><button class="link" type="button" data-do="disconnect">Disconnect</button>';
   const rows = [
     ...session.trips.map((t) => ({ at: t.start, html: `<li><button type="button" data-trip="${esc(t.bookingId)}"><span><span class="city">${esc(t.to)}</span><span class="when">${dateRange(t.start, t.end)}</span></span><span class="meta">Flight</span><span class="go" aria-hidden="true">›</span></button></li>` })),
     ...(session.days ?? []).map((d) => ({ at: `${d.from}T12:00:00+05:30`, html: `<li><button type="button" data-day-id="${esc(d.id)}"><span><span class="city">${esc(d.name ?? 'Day out')}</span><span class="when">${dateRange(d.from, d.to)}</span></span><span class="meta">${plural(d.rides, 'ride')}, ${rupee0(d.spend)}</span><span class="go" aria-hidden="true">›</span></button></li>` })),
@@ -177,80 +178,159 @@ function shiftMonth(step) {
   renderPicker();
 }
 
+/* ---------- access, memory and reading ahead ---------- */
+const TOKEN_KEY = 'tripRecap.token';
+let signing = null;
+let mayAsk = true;
+/** The Google access token, asked for only when a request really has to go to Google. It lasts an hour and survives a reload of this tab. */
+async function ensureToken(force = false) {
+  if (!force && session.token && Date.now() < session.expires) return session.token;
+  // Google's window may only open on a click. Reading started by the page itself stops here instead.
+  if (!mayAsk) throw new Error('Sign in again to refresh.');
+  signing ??= (async () => {
+    try {
+      // A token set by the local test harness stands in for the Google window.
+      session.token = globalThis.__tripRecapTestToken ?? await google.signIn(savedClientId());
+      session.expires = Date.now() + 50 * 60e3;
+      try { sessionStorage.setItem(TOKEN_KEY, JSON.stringify({ t: session.token, e: session.expires })); } catch { /* private mode */ }
+      return session.token;
+    } finally { signing = null; }
+  })();
+  return signing;
+}
+const tok = (force) => ensureToken(force);
+const todayYmd = () => new Date().toISOString().slice(0, 10);
+/** A search whose last day is behind us can never gain a mail, so its answer can be remembered. `to` is the day after the last one. */
+const settled = (to) => to <= addDays(todayYmd(), -1);
+const reading = (extra = {}) => ({ attachmentIds: session.attachmentIds, cache: session.cache, store, ...extra });
+async function calendarFor(fromIso, toIso, done) {
+  const key = `c:${fromIso}|${toIso}`;
+  if (done) { const known = await store.get(key); if (known) return known; }
+  try {
+    const events = await google.fetchCalendar(tok, fromIso, toIso);
+    if (done) store.set(key, events);
+    return events;
+  } catch (e) { console.warn('Calendar not read:', e.message); return []; }
+}
+/** Bank mails in the window that look like a payment but that nothing here reads. Never fails a trip. */
+async function straysFor(from, to, startIso, endIso, background) {
+  try {
+    const all = await google.fetchStrays(tok, google.strayQuery(from, to), { store, settled: settled(to), background });
+    return all.filter((x) => ms(x.date) >= ms(startIso) && ms(x.date) <= ms(endIso));
+  } catch (e) { console.warn('Unread bank alerts not checked:', e.message); return []; }
+}
+
+// One load per trip, day or month, shared by reading ahead and by the click that opens it.
+const loads = new Map();
+function load(key, work, ahead = false) {
+  if (!loads.has(key)) {
+    const job = { read: 0, onProgress: null, priority: { urgent: !ahead } };
+    job.promise = work(job).catch((e) => { loads.delete(key); throw e; });
+    job.promise.catch(() => {}); // a failed read-ahead is retried on the click
+    loads.set(key, job);
+  }
+  return loads.get(key);
+}
+/** Shows the reading screen only if the answer is not there within a blink. */
+async function waitFor(job, label) {
+  job.priority.urgent = true; // if it was being read ahead, it now goes to the front
+  const timer = setTimeout(() => renderWelcome({ progress: `Reading ${label}…` }), 150);
+  job.onProgress = () => { if (screen === 'welcome') progressNote(`Reading ${label}. ${job.read} mails so far…`); };
+  try { return await job.promise; } finally { clearTimeout(timer); job.onProgress = null; }
+}
+
 async function connect() {
   const clientId = savedClientId();
   if (!clientId) return renderWelcome({ setup: true });
+  const had = session.live;
   try {
-    if (!session.token) {
-      renderWelcome({ progress: 'Waiting for Google…' });
-      // A token set by the local test harness stands in for the Google window.
-      session.token = globalThis.__tripRecapTestToken ?? await google.signIn(clientId);
-    }
-    renderWelcome({ progress: 'Looking for your trips…' });
-    const now = new Date().toISOString().slice(0, 10);
-    session.baseMails = await google.fetchMails(session.token, google.bookingQuery(addDays(now, -365), addDays(now, 2)), { attachmentIds: session.attachmentIds, cache: session.cache });
-    session.trips = findTrips(parseAll(session.baseMails).parsed);
-    session.days = null;
-    renderTrips();
-    scanRides(); // carries on behind the list; the list fills in when it is done
+    if (!had) renderWelcome({ progress: 'Waiting for Google…' });
+    await ensureToken(Date.now() >= session.expires);
+    if (!had) renderWelcome({ progress: 'Looking for your trips…' });
+    loads.clear();
+    await scan();
   } catch (e) {
     console.error(e);
+    if (had) { renderTrips(); return app.querySelector('.sub').insertAdjacentHTML('afterend', `<p class="error" role="alert">Could not refresh: ${esc(e.message)}</p>`); }
     session.token = null;
     renderWelcome({ error: e.message, setup: /client|origin|invalid|unauthori/i.test(e.message) });
   }
 }
 
-google.onWait((secs) => { if (secs && screen === 'welcome') progressNote(`Google asked to slow down. Carrying on in ${secs} seconds…`); });
-
-/** Reads six months of cab receipts to find day trips, and learns where home is. */
-async function scanRides() {
-  const token = session.token;
-  try {
-    const now = new Date().toISOString().slice(0, 10);
-    const mails = await google.fetchMails(token, google.ridesQuery(addDays(now, -180), addDays(now, 2)), { attachmentIds: session.attachmentIds, cache: session.cache });
-    if (session.token !== token) return;
-    session.rideMails = mails;
-    const { parsed } = parseAll(mails);
-    session.home = guessHome(parsed);
-    session.days = findDays(parsed, session.trips, session.home);
-    session.rideDays = new Set(parsed.filter((p) => p.kind === 'ride').map((r) => travelDay(r.pickup.at)));
-  } catch (e) {
-    console.warn('Day trips not found:', e.message);
-    session.days = [];
-  }
+/** Finds flights, long cab days and monthly bills. The three searches run side by side; the list shows as soon as flights are in. */
+async function scan() {
+  const gen = session.gen;
+  const now = todayYmd();
+  const rides = google.fetchMails(tok, google.ridesQuery(addDays(now, -180), addDays(now, 2)), reading({ background: true })); // the flights go first: they are the list
+  const bills = google.fetchMails(tok, google.billsQuery(addDays(now, -185), addDays(now, 2)), reading({ background: true }));
+  rides.catch(() => {});
+  bills.catch(() => {});
+  const base = await google.fetchMails(tok, google.bookingQuery(addDays(now, -365), addDays(now, 2)), reading());
+  if (session.gen !== gen) return;
+  session.baseMails = base;
+  session.trips = findTrips(parseAll(base).parsed);
+  session.live = true;
+  if (screen === 'welcome' || screen === 'trips') renderTrips();
+  try { session.rideMails = await rides; } catch (e) { console.warn('Day trips not found:', e.message); }
+  try { session.billMails = await bills; } catch (e) { console.warn('Monthly bills not found:', e.message); }
+  if (session.gen !== gen) return;
+  derive();
   if (screen === 'trips') renderTrips();
   if (screen === 'picker') renderPicker();
-  scanBills(); // one scan at a time keeps well inside Google's per-minute limit
+  store.set('snapshot', { base: base.map((m) => m.id), rides: session.rideMails.map((m) => m.id), bills: session.billMails.map((m) => m.id), at: Date.now() });
+  readAhead();
+}
+/** Day trips, home and months, worked out from the mails in hand. */
+function derive() {
+  const { parsed } = parseAll(session.rideMails);
+  session.home = guessHome(parsed);
+  session.days = findDays(parsed, session.trips, session.home);
+  session.rideDays = new Set(parsed.filter((p) => p.kind === 'ride').map((r) => travelDay(r.pickup.at)));
+  session.months = findMonths(parseAll(session.billMails).parsed);
+}
+/** Brings back the lists from the last visit so the page opens with them already there. */
+async function restore() {
+  const snap = await store.get('snapshot');
+  if (!snap) return false;
+  const opts = reading();
+  const have = await google.recall([...snap.base, ...snap.rides, ...snap.bills], opts);
+  const pickUp = (ids) => ids.map((id) => have.get(id)).filter(Boolean);
+  session.baseMails = pickUp(snap.base);
+  session.rideMails = pickUp(snap.rides);
+  session.billMails = pickUp(snap.bills);
+  session.trips = findTrips(parseAll(session.baseMails).parsed);
+  derive();
+  session.live = true;
+  return true;
+}
+/** Reads the newest trips and the newest month before they are asked for, behind anything the user is waiting on. */
+function readAhead() {
+  const rows = [
+    ...session.trips.map((t) => ({ at: t.start, go: () => load(`trip:${t.bookingId}`, (job) => loadTrip(t, job), true) })),
+    ...(session.days ?? []).map((d) => ({ at: `${d.from}T12:00:00+05:30`, go: () => load(`day:${d.from}:${d.to}`, (job) => loadDay(d, job), true) })),
+  ].sort((a, b) => ms(b.at) - ms(a.at)).slice(0, 4);
+  for (const r of rows) r.go();
+  const newest = session.months?.[0];
+  if (newest) load(`month:${newest.month}`, (job) => loadMonth(newest.month, job), true);
 }
 
-/** Reads six months of subscription receipts and hosting invoices. */
-async function scanBills() {
-  const token = session.token;
-  try {
-    const now = new Date().toISOString().slice(0, 10);
-    const mails = await google.fetchMails(token, google.billsQuery(addDays(now, -185), addDays(now, 2)), { attachmentIds: session.attachmentIds, cache: session.cache });
-    if (session.token !== token) return;
-    session.billMails = mails;
-    session.months = findMonths(parseAll(mails).parsed);
-  } catch (e) {
-    console.warn('Monthly bills not found:', e.message);
-    session.months = [];
-  }
-  if (screen === 'trips') renderTrips();
-}
+google.onWait((secs) => { if (secs && screen === 'welcome' && document.querySelector('.progress')) progressNote(`Google asked to slow down. Carrying on in ${secs} seconds…`); });
 
-/** Opens one month of bills, reading the bank and card alerts around each so every bill finds its payment. */
-async function openMonth(key) {
+/** One month of bills, with the bank and card alerts around each so every bill finds its payment. */
+async function loadMonth(key, job) {
+  const background = job.priority;
   const bills = parseAll(session.billMails).parsed.filter((p) => p.kind === 'bill' && p.at.slice(0, 7) === key);
+  const days = [...new Set(bills.map((b) => b.at.slice(0, 10)))];
+  const alerts = (await Promise.all(days.map((d) => google.fetchMails(tok, google.rangeQuery(addDays(d, -1), addDays(d, 3), google.BANK_SENDERS), reading({ background, settled: settled(addDays(d, 3)) }))))).flat();
+  const mails = [...new Map([...session.billMails, ...alerts].map((m) => [m.id, m])).values()];
+  const built = buildMonth({ parsed: parseAll(mails).parsed, month: key });
+  built.label = `${MONTHS[Number(key.slice(5)) - 1]} ${key.slice(0, 4)}`;
+  return built;
+}
+async function openMonth(key) {
   const label = `${MONTHS[Number(key.slice(5)) - 1]} ${key.slice(0, 4)}`;
-  renderWelcome({ progress: `Reading ${label}…` });
   try {
-    const days = [...new Set(bills.map((b) => b.at.slice(0, 10)))];
-    const opts = { attachmentIds: session.attachmentIds, cache: session.cache };
-    const alerts = (await Promise.all(days.map((d) => google.fetchMails(session.token, google.rangeQuery(addDays(d, -1), addDays(d, 3), google.BANK_SENDERS), opts)))).flat();
-    const mails = [...new Map([...session.billMails, ...alerts].map((m) => [m.id, m])).values()];
-    month = buildMonth({ parsed: parseAll(mails).parsed, month: key });
-    month.label = label;
+    month = await waitFor(load(`month:${key}`, (job) => loadMonth(key, job)), label);
     sel = new Set(month.lines.map((l) => l.id));
     showMonth();
   } catch (e) {
@@ -304,7 +384,7 @@ async function downloadMonth(button) {
     for (const [i, l] of on.entries()) {
       button.textContent = `Fetching ${i + 1} of ${on.length}…`;
       const ref = l.documents[0] && session.attachmentIds.get(`${l.messageId}|${l.documents[0].name}`);
-      if (ref) files.push({ name: l.documents[0].name, data: new Uint8Array(await (await google.fetchAttachment(session.token, ref)).arrayBuffer()) });
+      if (ref) files.push({ name: l.documents[0].name, data: new Uint8Array(await (await google.fetchAttachment(tok, ref)).arrayBuffer()) });
       else if (l.copy) files.push({ name: billFile(l), data: mailPdf(l.copy) });
     }
   } finally {
@@ -313,30 +393,33 @@ async function downloadMonth(button) {
   download(`subscriptions-${month.month}.zip`, makeZip(files));
 }
 
-async function openTrip(t) {
+async function loadTrip(t, job) {
+  const background = job.priority;
   const from = addDays(t.start.slice(0, 10), -1);
   const to = addDays(t.end.slice(0, 10), 3);
   const booked = t.bookedAt.slice(0, 10);
   const started = performance.now();
-  let read = 0;
-  const opts = { attachmentIds: session.attachmentIds, cache: session.cache, onProgress: () => progressNote(`Reading ${t.to}. ${++read} mails so far…`) };
-  renderWelcome({ progress: `Reading ${t.to}…` });
+  const opts = reading({ background, settled: settled(to), onProgress: () => { job.read++; job.onProgress?.(); } });
+  const [inWindow, atBooking, travel, calendar] = await Promise.all([
+    google.fetchMails(tok, google.rangeQuery(from, to), opts),
+    google.fetchMails(tok, google.rangeQuery(addDays(booked, -1), addDays(booked, 2), google.BANK_SENDERS), opts),
+    google.fetchMails(tok, google.rangeQuery(addDays(booked, -1), to, google.TRAVEL_SENDERS), opts),
+    calendarFor(`${from}T00:00:00+05:30`, `${to}T00:00:00+05:30`, settled(to)),
+  ]);
+  const mails = [...new Map([...session.baseMails, ...inWindow, ...atBooking, ...travel].map((m) => [m.id, m])).values()];
+  const { parsed, skipped, errors } = parseAll(mails);
+  console.info(`Trip recap: ${t.to}, ${mails.length} mails in ${((performance.now() - started) / 1000).toFixed(2)} s, ${parsed.length} understood, ${skipped.length} skipped, ${errors.length} failed`);
+  if (errors.length) console.warn('Mails that could not be read:', errors);
+  const built = buildTrip({ parsed, calendar, bookingId: t.bookingId });
+  built.stats.mailsRead = mails.length;
+  built.stats.calendarEvents = calendar.length;
+  built.failed = errors;
+  built.strays = await straysFor(from, to, built.window.start, built.window.end, background);
+  return built;
+}
+async function openTrip(t) {
   try {
-    const [inWindow, atBooking, travel, calendar] = await Promise.all([
-      google.fetchMails(session.token, google.rangeQuery(from, to), opts),
-      google.fetchMails(session.token, google.rangeQuery(addDays(booked, -1), addDays(booked, 2), google.BANK_SENDERS), opts),
-      google.fetchMails(session.token, google.rangeQuery(addDays(booked, -1), to, google.TRAVEL_SENDERS), opts),
-      google.fetchCalendar(session.token, `${from}T00:00:00+05:30`, `${to}T00:00:00+05:30`).catch((e) => { console.warn('Calendar not read:', e.message); return []; }),
-    ]);
-    const mails = [...new Map([...session.baseMails, ...inWindow, ...atBooking, ...travel].map((m) => [m.id, m])).values()];
-    const { parsed, skipped, errors } = parseAll(mails);
-    console.info(`Trip recap: ${mails.length} mails in ${((performance.now() - started) / 1000).toFixed(1)} s, ${parsed.length} understood, ${skipped.length} skipped, ${errors.length} failed`);
-    if (errors.length) console.warn('Mails that could not be read:', errors);
-    const built = buildTrip({ parsed, calendar, bookingId: t.bookingId });
-    built.stats.mailsRead = mails.length;
-    built.stats.calendarEvents = calendar.length;
-    built.failed = errors;
-    showTrip(built, 'live');
+    showTrip(await waitFor(load(`trip:${t.bookingId}`, (job) => loadTrip(t, job)), t.to), 'live');
   } catch (e) {
     console.error(e);
     renderTrips();
@@ -344,26 +427,32 @@ async function openTrip(t) {
   }
 }
 
-/** A trip with no flight: everything in mail between two dates. */
+/** A trip with no flight: everything in mail between two dates. Resolves to null when the days are empty. */
+async function loadDay({ from, to }, job) {
+  const background = job.priority;
+  const end = addDays(to, 3);
+  const [mailsIn, calendar] = await Promise.all([
+    google.fetchMails(tok, google.rangeQuery(addDays(from, -1), end), reading({ background, settled: settled(end), onProgress: () => { job.read++; job.onProgress?.(); } })),
+    calendarFor(`${from}T00:00:00+05:30`, `${addDays(to, 2)}T00:00:00+05:30`, settled(end)),
+  ]);
+  const { parsed, errors } = parseAll(mailsIn);
+  const built = buildTrip({ parsed, calendar, range: { from, to }, homeAddress: session.home ?? guessHome(parsed) });
+  if (!built.lines.length && !built.unexplained.length) return null;
+  built.dates = { from, to };
+  built.failed = errors;
+  // A travel day runs from 4 in the morning to 4 the next morning.
+  built.strays = await straysFor(addDays(from, -1), end, `${from}T04:00:00+05:30`, `${addDays(to, 1)}T04:00:00+05:30`, background);
+  return built;
+}
 async function openDay({ from, to, name }) {
   const label = name ?? (from === to ? dayLabel(from) : `${dayLabel(from)} to ${dayLabel(to)}`);
-  let read = 0;
-  const opts = { attachmentIds: session.attachmentIds, cache: session.cache, onProgress: () => progressNote(`Reading ${label}. ${++read} mails so far…`) };
   const back = screen;
-  renderWelcome({ progress: `Reading ${label}…` });
   try {
-    const [mailsIn, calendar] = await Promise.all([
-      google.fetchMails(session.token, google.rangeQuery(addDays(from, -1), addDays(to, 3)), opts),
-      google.fetchCalendar(session.token, `${from}T00:00:00+05:30`, `${addDays(to, 2)}T00:00:00+05:30`).catch((e) => { console.warn('Calendar not read:', e.message); return []; }),
-    ]);
-    const { parsed, errors } = parseAll(mailsIn);
-    const built = buildTrip({ parsed, calendar, range: { from, to }, homeAddress: session.home ?? guessHome(parsed) });
-    if (!built.lines.length && !built.unexplained.length) {
+    const built = await waitFor(load(`day:${from}:${to}`, (job) => loadDay({ from, to }, job)), label);
+    if (!built) {
       pick.error = `Nothing in your mail for ${label}: no cab receipt, food order or bank alert.`;
       return renderPicker();
     }
-    built.dates = { from, to };
-    built.failed = errors;
     showTrip(built, 'live');
   } catch (e) {
     console.error(e);
@@ -392,7 +481,7 @@ function reviewGroups() {
   const differ = lines.filter((l) => l.delta);
   const pending = lines.flatMap((l) => (l.pending ?? []).map((text) => ({ l, text })));
   const gaps = trip.flags.filter((f) => f.type === 'gap');
-  return { missing, differ, pending, gaps, count: missing.filter((l) => !photos.has(l.id)).length + differ.length + pending.length + gaps.length };
+  return { missing, differ, pending, gaps, count: missing.filter((l) => !photos.has(l.id)).length + differ.length + pending.length + gaps.length + (trip.failed?.length ?? 0) + (trip.strays?.length ?? 0) };
 }
 
 /** A bank payment with no receipt, shaped like an expense line so it can be ticked into the claim. */
@@ -543,6 +632,7 @@ function renderJourney() {
 
 /* ---------- review ---------- */
 const photoBtn = (l) => `<label class="link">${photos.has(l.id) ? 'Photo added' : 'Add a photo'}<input type="file" accept="image/*,application/pdf" data-photo="${l.id}"></label>`;
+const gmailLink = (id) => `<a href="https://mail.google.com/mail/u/0/#all/${id}" target="_blank" rel="noopener">Open in Gmail</a>`;
 function renderReview() {
   const { missing, differ, pending, gaps, count } = reviewGroups();
   const li = (what, amt, why, act = '') => `<li><span class="what" title="${esc(what)}">${esc(what)}</span><span class="amt">${amt}</span><span class="why">${esc(why)}</span>${act ? `<span class="act">${act}</span>` : ''}</li>`;
@@ -553,7 +643,8 @@ function renderReview() {
     ...differ.map((l) => li(l.title.split(',')[0], `${l.delta > 0 ? '+' : '−'}${rupee(Math.abs(l.delta))}`, `Paid ${rupee(l.paid)}, claimed ${rupee(l.claimed)}. ${l.kind === 'meal' ? 'Fees are on separate invoices.' : 'The tax invoice carries the paise.'}`)),
     ...pending.map(({ l, text }) => li(l.title.split(',')[0], rupee(l.paid), text)),
     ...gaps.map((f) => li(f.question, `${hm(f.start)} to ${hm(f.end)}`, f.near ? 'Same area. Nothing in mail for the move.' : 'Nothing in mail covers this stretch.')),
-    ...failed.map((f) => li(f.subject, '', `This mail could not be read. ${f.error}`)),
+    ...failed.map((f) => li(f.subject, '', `This mail could not be read. ${f.error}`, gmailLink(f.id))),
+    ...(trip.strays ?? []).map((x) => li(x.subject, when(x.date.slice(0, 10), false), 'A bank alert this tool does not read yet. Check it for a payment.', gmailLink(x.id))),
   ];
   $('panel-review').innerHTML = `${items.length ? `<ul class="list review">${items.join('')}</ul>` : '<p class="empty">Nothing to review.</p>'}
     <p class="note">${plural(lines.filter((l) => l.bank).length, 'expense')} of ${lines.length} match a bank debit.</p>`;
@@ -639,7 +730,7 @@ async function downloadPack(button) {
       for (const { d, key } of docs) {
         button.textContent = `Fetching ${++n} of ${docs.length}…`;
         const ref = session.attachmentIds.get(key);
-        if (ref) files.push({ name: `invoices/${d.name}`, data: new Uint8Array(await (await google.fetchAttachment(session.token, ref)).arrayBuffer()) });
+        if (ref) files.push({ name: `invoices/${d.name}`, data: new Uint8Array(await (await google.fetchAttachment(tok, ref)).arrayBuffer()) });
       }
     } finally {
       button.textContent = 'Download all';
@@ -653,6 +744,7 @@ async function downloadPack(button) {
 
 /* ---------- events ---------- */
 document.addEventListener('click', async (e) => {
+  mayAsk = true;
   const t = e.target;
   const act = t.closest('[data-do]')?.dataset.do;
   if (act === 'connect') return connect();
@@ -662,7 +754,7 @@ document.addEventListener('click', async (e) => {
   if (act === 'other') { showOther = true; return renderExpenses(); }
   if (act === 'earlier') { showAll = true; return renderTrips(); }
   if (act === 'openday' && pick.a) return openDay({ from: pick.a, to: pick.b ?? pick.a });
-  if (act === 'disconnect') { session.token = null; session.cache.clear(); session.days = null; session.rideDays = new Set(); session.home = null; session.months = null; session.billMails = []; section = 'trips'; month = null; showAll = false; return renderWelcome(); }
+  if (act === 'disconnect') { session.gen++; session.live = false; session.expires = 0; loads.clear(); store.clear(); try { sessionStorage.removeItem(TOKEN_KEY); } catch { /* private mode */ } session.trips = []; session.baseMails = []; session.rideMails = []; session.attachmentIds.clear(); session.token = null; session.cache.clear(); session.days = null; session.rideDays = new Set(); session.home = null; session.months = null; session.billMails = []; section = 'trips'; month = null; showAll = false; return renderWelcome(); }
   if (act === 'pack') return (screen === 'month' ? downloadMonth : downloadPack)(t.closest('[data-do]')).catch((err) => alert(err.message));
   const sec = t.closest('[data-section]');
   if (sec) { section = sec.dataset.section; return renderTrips(); }
@@ -670,7 +762,7 @@ document.addEventListener('click', async (e) => {
   if (bills) return openMonth(bills.dataset.bills);
   const mp = t.closest('[data-mailpdf]');
   if (mp) { const l = month.lines.find((x) => x.id === mp.dataset.mailpdf); return download(billFile(l), new Blob([mailPdf(l.copy)], { type: 'application/pdf' })); }
-  if (t.closest('#home')) return session.token ? renderTrips() : renderWelcome();
+  if (t.closest('#home')) return session.live ? renderTrips() : renderWelcome();
   const tripBtn = t.closest('[data-trip]');
   if (tripBtn) return openTrip(session.trips.find((x) => x.bookingId === tripBtn.dataset.trip));
   const dayBtn = t.closest('[data-day-id]');
@@ -689,7 +781,7 @@ document.addEventListener('click', async (e) => {
   if (att) {
     const ref = session.attachmentIds.get(att.dataset.att);
     if (!ref) return;
-    try { download(att.dataset.att.split('|')[1], await google.fetchAttachment(session.token, ref)); } catch (err) { alert(err.message); }
+    try { download(att.dataset.att.split('|')[1], await google.fetchAttachment(tok, ref)); } catch (err) { alert(err.message); }
   }
 });
 document.addEventListener('submit', (e) => {
@@ -715,3 +807,14 @@ document.addEventListener('change', (e) => {
 });
 
 renderWelcome();
+// A reload of this tab keeps its hour of access, and a return visit opens on the lists from last time.
+(async () => {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem(TOKEN_KEY) ?? 'null');
+    if (saved?.e > Date.now()) { session.token = saved.t; session.expires = saved.e; }
+  } catch { /* nothing saved */ }
+  if (await restore()) {
+    if (screen === 'welcome' && !document.querySelector('.progress')) renderTrips();
+    if (session.token) { mayAsk = false; scan().catch((e) => console.warn('Refresh failed:', e.message)); }
+  } else if (session.token && screen === 'welcome') connect();
+})();
