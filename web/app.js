@@ -84,7 +84,7 @@ function renderWelcome({ setup = false, error = '', progress = '' } = {}) {
       </ol>
       <form data-form="client"><input name="id" aria-label="Google OAuth client ID" placeholder="1234567890-abc.apps.googleusercontent.com" value="${esc(savedClientId() ?? '')}" required><button class="btn quiet" type="submit">Save and connect</button></form>
     </div>` : ''}
-    <p class="fine">Read-only access. Your mail is read in this browser, remembered only on this device, and never sent to a server. Disconnect forgets it.</p>
+    <p class="fine">Read-only. Your mail stays in this browser and is never sent to a server. Disconnect forgets it.</p>
   </section>`;
 }
 const progressNote = (text) => {
@@ -112,7 +112,7 @@ function renderTrips() {
     app.innerHTML = `<section class="welcome trips-page">
       <h1>Subscriptions</h1>
       ${seg}
-      <p class="sub">${months.length ? 'Bills that come every month, grouped by the month you paid.' : session.months === null ? 'Looking through your mail…' : 'No monthly bills found in the last six months.'}</p>
+      <p class="sub">${months.length ? '' : session.months === null ? 'Looking through your mail…' : 'No monthly bills found in the last six months.'}</p>
       <ul class="trips">${months.slice(0, SHOWN).map((m) => `<li><button type="button" data-bills="${m.month}"><span><span class="city">${MONTHS[Number(m.month.slice(5)) - 1]} ${m.month.slice(0, 4)}</span><span class="when">${esc(m.vendors.join(', '))}</span></span><span class="meta">${sums(m.totals, (n, cur) => (cur === 'INR' ? rupee0(n) : money(n, cur)))}</span><span class="go" aria-hidden="true">›</span></button></li>`).join('')}</ul>
     </section>`;
     return;
@@ -120,7 +120,7 @@ function renderTrips() {
   app.innerHTML = `<section class="welcome trips-page">
     <h1>Your trips</h1>
     ${seg}
-    <p class="sub">${rows.length ? 'Flights and long cab days found in your mail.' : session.days === null ? 'Looking through your mail…' : 'No flight or long cab day found in your mail. Add a day to start from a date.'}</p>
+    <p class="sub">${rows.length ? '' : session.days === null ? 'Looking through your mail…' : 'No flight or long cab day found in your mail. Add a day to start from a date.'}</p>
     <ul class="trips">${shown.map((r) => r.html).join('')}</ul>
     <div class="list-foot">
       <button class="btn quiet" type="button" data-do="addday">Add a day</button>
@@ -400,7 +400,7 @@ function showMonth() {
       <td class="when">${when(l.at, false)}<span class="time">${hm(l.at)}</span></td>
       <td class="what" title="${esc(l.title)}">${esc(l.vendor)}<span class="detail">${esc(l.title === l.vendor ? l.detail : l.title.replace(`${l.vendor}, `, ''))}</span></td>
       <td class="num">${money(l.amount, l.currency)}</td>
-      <td class="status ${l.state === 'no-debit' ? 'flag' : ''}" title="${esc(l.note ?? (l.bank ? `${l.bank.via === 'upi' ? 'UPI' : 'Card'} payment to ${l.bank.to}` : 'No bank or card alert for this amount'))}">${BILL_STATUS[l.state]}</td>
+      <td class="status ${l.state === 'no-debit' ? 'flag' : ''}" title="${esc(l.note ?? (l.bank ? `${l.bank.via === 'upi' ? 'UPI' : 'Card'} payment to ${l.bank.to}` : 'No bank or card alert for this amount'))}">${l.state === 'matched' ? '' : BILL_STATUS[l.state]}</td>
       <td class="docs">${doc(l)}</td></tr>`).join('')}</tbody>
     <tfoot><tr><td></td><td></td><td colspan="2" class="num">${sums(totals)}</td><td></td><td></td></tr></tfoot></table></div>
     ${Object.keys(totals).some((c) => c !== 'INR') ? '<p class="note">Dollar bills are charged to your card in dollars. The rupee amount appears on the card statement.</p>' : ''}</section>`;
@@ -654,7 +654,7 @@ function renderJourney() {
       const facts = l.ride.km != null ? `${Math.round(l.ride.km)} km, ${dur(g.minutes)}` : `booked ahead${g.endApprox ? ', arrival time is when the invoice was mailed' : ''}`;
       leave(d, g, { cls: `ride${sel.has(l.id) ? '' : ' off'}`, icon: ICON.ride, label: rupee0(l.paid), more: facts, tip: `${l.vendor}${l.ride.km != null ? ` ${l.ride.product.replace(/^Uber\s+/i, '')}` : ''}, ${facts}${sel.has(l.id) ? '' : '. Not on the claim'}` });
     } else if (g.type === 'flight') {
-      const note = g.leg.arrivalDisagrees ? 'Two mails give different landing times. The newer one is shown.' : '';
+      const note = g.leg.arrivalDisagrees ? 'Two landing times in mail. The newer one is shown.' : '';
       leave(d, g, { cls: 'flight', icon: ICON.flight, label: esc(g.flight), more: `${dur(g.minutes)}${g.leg.seat ? `<span class="seat">, seat ${esc(g.leg.seat)}</span>` : ''}`, note, tip: `${g.flight}, ${dur(g.minutes)}${g.leg.seat ? `, seat ${g.leg.seat}` : ''}${note ? `. ${note}` : ''}` });
     } else {
       const why = g.near ? `The next pickup was nearby, at ${place(g.to).label}. Nothing in mail for the move.` : `Nothing in mail for this stretch. ${g.question ?? ''}`;
@@ -693,7 +693,7 @@ function renderReview() {
     ...(trip.strays ?? []).map((x) => li(x.subject, when(x.date.slice(0, 10), false), 'A bank alert this tool does not read yet. Check it for a payment.', gmailLink(x.id))),
   ];
   $('panel-review').innerHTML = `${items.length ? `<ul class="list review">${items.join('')}</ul>` : '<p class="empty">Nothing to review.</p>'}
-    <p class="note">${plural(lines.filter((l) => l.bank).length, 'expense')} of ${lines.length} match a bank debit.</p>`;
+    ${lines.some((l) => !l.bank) ? `<p class="note">${plural(lines.filter((l) => l.bank).length, 'expense')} of ${lines.length} match a bank debit.</p>` : ''}`;
   $('review-n').textContent = count || '';
 }
 
@@ -761,8 +761,14 @@ const ICON = {
 };
 /** Two fixed columns: how it was paid for (Uber, Zomato, UPI, Card), then the route, restaurant or shop. */
 const who = (l) => (l.source === 'bank' ? (l.bank.via === 'card' ? 'Card' : 'UPI') : l.vendor);
-const rest = (l) => (l.source === 'bank' ? l.title : l.source === 'mail' && l.title !== l.vendor ? `${l.title}${l.kind === 'ride' && l.ride.km != null ? `, ${l.ride.km} km` : ''}` : l.detail ?? '');
-const said = (l) => [who(l), rest(l)].filter(Boolean).join(', ');
+const brief = (name) => name.split(',')[0];
+/** A cab row shows the two ends by their short names; the full addresses and distance are in the tooltip. */
+const route = (l) => {
+  const [from, to] = l.title.split(' to ');
+  return to && brief(from) !== brief(to) ? `${brief(from)} → ${brief(to)}` : l.title;
+};
+const rest = (l) => (l.source === 'bank' ? l.title : l.source === 'mail' && l.title !== l.vendor ? (l.kind === 'ride' ? route(l) : l.title) : l.detail ?? '');
+const full = (l) => (l.kind === 'ride' && l.source === 'mail' ? `${l.title}${l.ride.km != null ? `, ${l.ride.km} km` : ''}` : '');
 function renderExpenses() {
   const on = (l) => sel.has(l.id);
   // Bank payments that look unrelated (a card bill, an app store) stay folded into one row until asked for.
@@ -770,13 +776,14 @@ function renderExpenses() {
   const rows = allRows().filter((l) => !folded.includes(l));
   const flagged = (l) => on(l) && (['amounts-differ', 'bank-only', 'not-in-mail', 'no-debit'].includes(l.state) || (l.state === 'document-pending' && !l.bank)) && !photos.has(l.id);
   const name = (l) => (l.source === 'report' ? l.vendor : l.title);
+  const sameDay = (a, b) => a.at.slice(0, 10) === b.at.slice(0, 10);
   const oneDay = new Set(rows.map((l) => travelDay(l.at))).size === 1; // a day trip: the time says more than the date
   $('panel-expenses').innerHTML = `<div class="table-wrap"><table class="${rows.length > 13 ? 'dense' : ''}"><thead><tr><th class="tick"><span class="sr">On the claim</span></th><th>${oneDay ? 'Time' : 'Date'}</th><th class="what">Expense</th><th class="num">Amount</th><th>Status</th><th>Receipt</th></tr></thead>
-  <tbody>${rows.map((l) => `<tr class="${on(l) ? '' : 'off'}"><td class="tick"><label class="check"><input type="checkbox" data-tick="${esc(l.id)}" ${on(l) ? 'checked' : ''} aria-label="${esc(name(l))}, ${rupee(amountOf(l))}"><span></span></label></td>
-    <td class="when">${oneDay ? '' : when(l.at, false)}${l.timeKnown === false ? '' : `<span class="time${oneDay ? ' solo' : ''}">${hm(l.at)}</span>`}</td>
-    <td class="what${l.source === 'report' ? '' : ' known'}" title="${esc(said(l))}"><div class="cell">${ICON[l.kind] ?? ICON.other}<span class="who">${esc(who(l))}</span><span class="detail">${esc(rest(l))}</span></div></td>
+  <tbody>${rows.map((l, i) => `<tr class="${on(l) ? '' : 'off'}${i && sameDay(l, rows[i - 1]) ? '' : ' first'}"><td class="tick"><label class="check"><input type="checkbox" data-tick="${esc(l.id)}" ${on(l) ? 'checked' : ''} aria-label="${esc(name(l))}, ${rupee(amountOf(l))}"><span></span></label></td>
+    <td class="when">${oneDay ? '' : `<span class="date">${i && sameDay(l, rows[i - 1]) ? '' : when(l.at, false)}</span>`}${l.timeKnown === false ? '' : `<span class="time${oneDay ? ' solo' : ''}">${hm(l.at)}</span>`}</td>
+    <td class="what${l.source === 'report' ? '' : ' known'}" ${full(l) ? ` title="${esc(full(l))}"` : ''}><div class="cell">${ICON[l.kind] ?? ICON.other}<span class="who">${esc(who(l))}</span><span class="detail">${esc(rest(l))}</span></div></td>
     <td class="num">${rupee(amountOf(l))}</td>
-    <td class="status ${flagged(l) ? 'flag' : ''}">${photos.has(l.id) ? 'Photo added' : statusOf(l)}</td>
+    <td class="status ${flagged(l) ? 'flag' : ''}">${photos.has(l.id) ? 'Photo added' : statusOf(l) === 'Matched' ? '' : statusOf(l)}</td>
     <td class="docs">${docsCell(l)}</td></tr>`).join('')}${folded.length ? `<tr class="off more"><td></td><td></td><td colspan="4"><button class="link" type="button" data-do="other">${plural(folded.length, 'other bank payment')} on these days</button></td></tr>` : ''}</tbody>
   <tfoot><tr><td></td><td></td><td class="what">Total</td><td class="num">${rupee(active().reduce((t, l) => t + amountOf(l), 0))}</td><td></td><td class="docs"><button class="btn quiet" type="button" data-do="pack">Download all</button></td></tr></tfoot></table></div>`;
 }
